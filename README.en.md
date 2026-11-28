@@ -41,7 +41,7 @@ All bookmark metadata, thumbnails, notes, and saved media stay strictly inside y
 
 ### From Releases (Pre-built ZIP)
 
-1. Download the latest `markvault-x-v*.zip` from the [Releases](https://github.com/<ユーザー名>/MarkVaultX/releases) page.
+1. Download the latest `markvault-x-v*.zip` from the [Releases](https://github.com/Asei0101/MarkVaultX/releases) page.
 2. Extract the ZIP file to any folder on your PC.
 3. Open `chrome://extensions` (Chrome) or `edge://extensions` (Edge) and enable **Developer mode**.
 4. Click **Load unpacked** and select the extracted folder.
@@ -51,7 +51,7 @@ All bookmark metadata, thumbnails, notes, and saved media stay strictly inside y
 Requires Node.js (LTS) and npm.
 
 ```bash
-git clone [https://github.com/](https://github.com/)<ユーザー名>/MarkVaultX.git
+git clone https://github.com/Asei0101/MarkVaultX.git
 cd MarkVaultX
 npm install
 npm run typecheck

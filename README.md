@@ -41,7 +41,7 @@
 
 ### Releases から導入する（ビルド済み ZIP）
 
-1. [Releases](https://github.com/<ユーザー名>/MarkVaultX/releases) ページから最新の `markvault-x-v*.zip` をダウンロードします。
+1. [Releases](https://github.com/Asei0101/MarkVaultX/releases) ページから最新の `markvault-x-v*.zip` をダウンロードします。
 2. ダウンロードした ZIP ファイルを任意のフォルダに展開します。
 3. ブラウザで `chrome://extensions`（Chrome）または `edge://extensions`（Edge）を開き、**デベロッパーモード**をオンにします。
 4. **「パッケージ化されていない拡張機能を読み込む」**（または「展開して読み込み」）から展開したフォルダを選択します。
@@ -51,7 +51,7 @@
 Node.js（LTS）および npm が必要です。
 
 ```bash
-git clone [https://github.com/](https://github.com/)<ユーザー名>/MarkVaultX.git
+git clone https://github.com/Asei0101/MarkVaultX.git
 cd MarkVaultX
 npm install
 npm run typecheck
