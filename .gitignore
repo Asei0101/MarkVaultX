@@ -1,0 +1,36 @@
+node_modules
+
+# 全ファイルを除外
+*
+
+# 公開を許可するフォルダ（ソースコード・静的アセットのみ）
+!src/
+!src/**
+!public/
+!public/**
+
+# 動作・ビルドに必要な設定ファイルのみ許可
+!.gitignore
+!manifest.config.ts
+!package.json
+!package-lock.json
+!vite.config.*
+!vitest.config.*
+!tsconfig.json
+!tsconfig.*.json
+!postcss.config.*
+!tailwind.config.*
+!*.html
+
+# 公開用ドキュメントのみ許可
+!README.md
+!README.en.md
+!LICENSE
+!PRIVACY.md
+
+# 許可フォルダ内に紛れ込んだ不要ファイルは念のため再除外
+*.log
+*.csv
+*.zip
+.DS_Store
+Thumbs.db
