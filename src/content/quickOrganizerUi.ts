@@ -1,14 +1,10 @@
-import { matchesOrgQuery } from '../dashboard/utils/orgSearch';
-import { groupTagsByFolder } from '../dashboard/utils/orgSort';
-import type {
-  Folder,
-  QuickOrganizeStatePayload,
-  Tag,
-} from '../types';
+import { matchesOrgQuery } from "../dashboard/utils/orgSearch";
+import { groupTagsByFolder } from "../dashboard/utils/orgSort";
+import type { Folder, QuickOrganizeStatePayload, Tag } from "../types";
 
-const QUICK_ORGANIZER_HOST_ID = 'markvault-x-quick-organizer';
+const QUICK_ORGANIZER_HOST_ID = "markvault-x-quick-organizer";
 
-export type QuickSortMode = 'recent' | 'count_desc' | 'custom' | 'by_folder';
+export type QuickSortMode = "recent" | "count_desc" | "custom" | "by_folder";
 
 function sortQuickFolders(
   folders: Folder[],
@@ -16,13 +12,13 @@ function sortQuickFolders(
   folderCounts: Record<string, number>,
 ): Folder[] {
   return [...folders].sort((a, b) => {
-    if (sortMode === 'recent') {
+    if (sortMode === "recent") {
       const diff = (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0);
       if (diff !== 0) return diff;
       const createdDiff = b.createdAt - a.createdAt;
       return createdDiff !== 0 ? createdDiff : a.order - b.order;
     }
-    if (sortMode === 'count_desc') {
+    if (sortMode === "count_desc") {
       const diff = (folderCounts[b.id] ?? 0) - (folderCounts[a.id] ?? 0);
       return diff !== 0 ? diff : a.order - b.order;
     }
@@ -38,13 +34,13 @@ function sortQuickTags(
   return [...tags].sort((a, b) => {
     const aOrder = a.order ?? a.createdAt;
     const bOrder = b.order ?? b.createdAt;
-    if (sortMode === 'recent') {
+    if (sortMode === "recent") {
       const diff = (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0);
       if (diff !== 0) return diff;
       const createdDiff = b.createdAt - a.createdAt;
       return createdDiff !== 0 ? createdDiff : aOrder - bOrder;
     }
-    if (sortMode === 'count_desc') {
+    if (sortMode === "count_desc") {
       const diff = (tagCounts[b.id] ?? 0) - (tagCounts[a.id] ?? 0);
       return diff !== 0 ? diff : aOrder - bOrder;
     }
@@ -53,10 +49,12 @@ function sortQuickTags(
 }
 
 export interface QuickOrganizerCallbacks {
-  onToggleFolder: (folderId: string) => Promise<QuickOrganizeStatePayload | null>;
+  onToggleFolder: (
+    folderId: string,
+  ) => Promise<QuickOrganizeStatePayload | null>;
   onToggleTag: (tagId: string) => Promise<QuickOrganizeStatePayload | null>;
   onCreateAndAssign: (
-    kind: 'folder' | 'tag',
+    kind: "folder" | "tag",
     name: string,
   ) => Promise<QuickOrganizeStatePayload | null>;
   onSetReviewed: (
@@ -109,7 +107,7 @@ function scheduleAutoHide(delayMs = 10000): void {
 
 function handleEscapeKey(e: KeyboardEvent): void {
   if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === 'Escape' && document.getElementById(QUICK_ORGANIZER_HOST_ID)) {
+  if (e.key === "Escape" && document.getElementById(QUICK_ORGANIZER_HOST_ID)) {
     closeQuickOrganizerPopup();
   }
 }
@@ -117,14 +115,14 @@ function handleEscapeKey(e: KeyboardEvent): void {
 export function closeQuickOrganizerPopup(): void {
   clearAutoHideTimer();
   const shadowActive = shadowRootRef?.activeElement as HTMLElement | null;
-  if (shadowActive && typeof shadowActive.blur === 'function') {
+  if (shadowActive && typeof shadowActive.blur === "function") {
     shadowActive.blur();
   }
   const docActive = document.activeElement as HTMLElement | null;
   if (
     docActive &&
     docActive.id === QUICK_ORGANIZER_HOST_ID &&
-    typeof docActive.blur === 'function'
+    typeof docActive.blur === "function"
   ) {
     docActive.blur();
   }
@@ -132,7 +130,7 @@ export function closeQuickOrganizerPopup(): void {
   shadowRootRef = null;
   popupShell = null;
   if (escListenerBound) {
-    window.removeEventListener('keydown', handleEscapeKey);
+    window.removeEventListener("keydown", handleEscapeKey);
     escListenerBound = false;
   }
   const existing = document.getElementById(QUICK_ORGANIZER_HOST_ID);
@@ -456,9 +454,15 @@ function buildStyles(): string {
 function getRecentQuickStrip(
   folders: Folder[],
   tags: Tag[],
-): Array<{ kind: 'folder' | 'tag'; id: string; label: string; color: string; lastUsedAt: number }> {
+): Array<{
+  kind: "folder" | "tag";
+  id: string;
+  label: string;
+  color: string;
+  lastUsedAt: number;
+}> {
   const combined: Array<{
-    kind: 'folder' | 'tag';
+    kind: "folder" | "tag";
     id: string;
     label: string;
     color: string;
@@ -468,7 +472,7 @@ function getRecentQuickStrip(
   for (const f of folders) {
     if ((f.lastUsedAt ?? 0) > 0) {
       combined.push({
-        kind: 'folder',
+        kind: "folder",
         id: f.id,
         label: f.name,
         color: f.color,
@@ -479,7 +483,7 @@ function getRecentQuickStrip(
   for (const t of tags) {
     if ((t.lastUsedAt ?? 0) > 0) {
       combined.push({
-        kind: 'tag',
+        kind: "tag",
         id: t.id,
         label: `#${t.name}`,
         color: t.color,
@@ -488,9 +492,7 @@ function getRecentQuickStrip(
     }
   }
 
-  return combined
-    .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
-    .slice(0, 6);
+  return combined.sort((a, b) => b.lastUsedAt - a.lastUsedAt).slice(0, 6);
 }
 
 interface PopupShell {
@@ -510,48 +512,55 @@ function ensurePopupShell(root: ShadowRoot): PopupShell {
     return popupShell;
   }
 
-  root.innerHTML = '';
-  const styleEl = document.createElement('style');
+  root.innerHTML = "";
+  const styleEl = document.createElement("style");
   styleEl.textContent = buildStyles();
   root.appendChild(styleEl);
 
-  const card = document.createElement('div');
-  card.className = 'qo-card';
-  card.addEventListener('mouseenter', () => {
+  const card = document.createElement("div");
+  card.className = "qo-card";
+  card.addEventListener("mouseenter", () => {
     if (!session) return;
     session.hovered = true;
     clearAutoHideTimer();
   });
-  card.addEventListener('mouseleave', () => {
+  card.addEventListener("mouseleave", () => {
     if (!session) return;
     session.hovered = false;
     scheduleAutoHide(6000);
   });
 
   // Header
-  const header = document.createElement('div');
-  header.className = 'qo-header';
+  const header = document.createElement("div");
+  header.className = "qo-header";
 
-  const titleWrap = document.createElement('div');
-  titleWrap.className = 'qo-title-wrap';
-  const titleEl = document.createElement('span');
-  titleEl.className = 'qo-title';
-  titleEl.textContent = '🔖 ブックマークを整理';
-  const handleEl = document.createElement('span');
-  handleEl.className = 'qo-handle';
-  titleWrap.append(titleEl, handleEl);
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "qo-title-wrap";
 
-  const headerActions = document.createElement('div');
-  headerActions.className = 'qo-header-actions';
+  const brandIcon = document.createElement("span");
+  brandIcon.style.cssText =
+    "width:18px;height:18px;border-radius:5px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;background:linear-gradient(140deg,#3b82f6 0%,#2563eb 55%,#10b981 100%);box-shadow:inset 0 0 0 1px rgba(255,255,255,0.18);";
+  brandIcon.innerHTML =
+    '<svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M6 4.5C6 3.67 6.67 3 7.5 3H16.5C17.33 3 18 3.67 18 4.5V20.2C18 20.84 17.27 21.21 16.75 20.83L12 17.35L7.25 20.83C6.73 21.21 6 20.84 6 20.2V4.5Z" fill="#fff"/><path d="M9.4 9.5L11.2 11.3L14.9 7.6" stroke="#1d4ed8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
-  const revBtn = document.createElement('button');
-  revBtn.type = 'button';
-  revBtn.title = '整理済み状態を切り替え';
-  revBtn.addEventListener('click', () => {
+  const titleEl = document.createElement("span");
+  titleEl.className = "qo-title";
+  titleEl.textContent = "ブックマークを整理";
+  const handleEl = document.createElement("span");
+  handleEl.className = "qo-handle";
+  titleWrap.append(brandIcon, titleEl, handleEl);
+
+  const headerActions = document.createElement("div");
+  headerActions.className = "qo-header-actions";
+
+  const revBtn = document.createElement("button");
+  revBtn.type = "button";
+  revBtn.title = "整理済み状態を切り替え";
+  revBtn.addEventListener("click", () => {
     if (!session || session.busy) return;
     const nextVal = !session.state.isReviewed;
     session.busy = true;
-    session.statusMessage = '更新中...';
+    session.statusMessage = "更新中...";
     renderPopup();
     void session.callbacks.onSetReviewed(nextVal).then((nextState) => {
       if (!session) return;
@@ -559,92 +568,92 @@ function ensurePopupShell(root: ShadowRoot): PopupShell {
       if (nextState?.ok) {
         session.state = nextState;
         session.statusMessage = nextState.isReviewed
-          ? '整理済みにしました'
-          : '未整理に戻しました';
+          ? "整理済みにしました"
+          : "未整理に戻しました";
       } else {
-        session.statusMessage = nextState?.error ?? '更新に失敗しました';
+        session.statusMessage = nextState?.error ?? "更新に失敗しました";
       }
       renderPopup();
       scheduleAutoHide(8000);
     });
   });
 
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'qo-close';
-  closeBtn.textContent = '×';
-  closeBtn.setAttribute('aria-label', '閉じる');
-  closeBtn.addEventListener('click', closeQuickOrganizerPopup);
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "qo-close";
+  closeBtn.textContent = "×";
+  closeBtn.setAttribute("aria-label", "閉じる");
+  closeBtn.addEventListener("click", closeQuickOrganizerPopup);
 
   headerActions.append(revBtn, closeBtn);
   header.append(titleWrap, headerActions);
 
   // Controls (Search + Sort tabs)
-  const controls = document.createElement('div');
-  controls.className = 'qo-controls';
+  const controls = document.createElement("div");
+  controls.className = "qo-controls";
 
   let composing = false;
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.className = 'qo-input';
-  input.placeholder = 'フォルダ / タグを検索または新規作成...';
-  input.addEventListener('focus', () => {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "qo-input";
+  input.placeholder = "フォルダ / タグを検索または新規作成...";
+  input.addEventListener("focus", () => {
     if (!session) return;
     session.inputFocused = true;
     clearAutoHideTimer();
   });
-  input.addEventListener('blur', () => {
+  input.addEventListener("blur", () => {
     if (!session) return;
     session.inputFocused = false;
     scheduleAutoHide(6000);
   });
-  input.addEventListener('compositionstart', () => {
+  input.addEventListener("compositionstart", () => {
     composing = true;
   });
-  input.addEventListener('compositionend', () => {
+  input.addEventListener("compositionend", () => {
     composing = false;
     if (!session) return;
     session.searchQuery = input.value;
     renderPopup();
   });
-  input.addEventListener('input', () => {
+  input.addEventListener("input", () => {
     if (!session) return;
     session.searchQuery = input.value;
     if (!composing) {
       renderPopup();
     }
   });
-  input.addEventListener('keydown', (e) => {
+  input.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (e.isComposing || composing || e.keyCode === 229) return;
-    if (e.key === 'Escape') {
+    if (e.key === "Escape") {
       closeQuickOrganizerPopup();
     }
   });
-  input.addEventListener('keyup', (e) => e.stopPropagation());
-  input.addEventListener('keypress', (e) => e.stopPropagation());
+  input.addEventListener("keyup", (e) => e.stopPropagation());
+  input.addEventListener("keypress", (e) => e.stopPropagation());
 
-  const sortRow = document.createElement('div');
-  sortRow.className = 'qo-sort-row';
-  const sortLabel = document.createElement('span');
-  sortLabel.className = 'qo-empty';
-  sortLabel.textContent = '並び順:';
+  const sortRow = document.createElement("div");
+  sortRow.className = "qo-sort-row";
+  const sortLabel = document.createElement("span");
+  sortLabel.className = "qo-empty";
+  sortLabel.textContent = "並び順:";
 
-  const sortPills = document.createElement('div');
-  sortPills.className = 'qo-sort-pills';
+  const sortPills = document.createElement("div");
+  sortPills.className = "qo-sort-pills";
   const sortModes: Array<{ id: QuickSortMode; label: string }> = [
-    { id: 'recent', label: '最近使用' },
-    { id: 'count_desc', label: '多い順' },
-    { id: 'custom', label: 'カスタム' },
-    { id: 'by_folder', label: 'フォルダ別' },
+    { id: "recent", label: "最近使用" },
+    { id: "count_desc", label: "多い順" },
+    { id: "custom", label: "カスタム" },
+    { id: "by_folder", label: "フォルダ別" },
   ];
   for (const mode of sortModes) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
+    const btn = document.createElement("button");
+    btn.type = "button";
     btn.dataset.sortMode = mode.id;
-    btn.className = 'qo-sort-btn';
+    btn.className = "qo-sort-btn";
     btn.textContent = mode.label;
-    btn.addEventListener('click', () => {
+    btn.addEventListener("click", () => {
       if (!session) return;
       persistedQuickSortMode = mode.id;
       session.sortMode = mode.id;
@@ -655,20 +664,20 @@ function ensurePopupShell(root: ShadowRoot): PopupShell {
   sortRow.append(sortLabel, sortPills);
   controls.append(input, sortRow);
 
-  const body = document.createElement('div');
-  body.className = 'qo-body';
+  const body = document.createElement("div");
+  body.className = "qo-body";
 
   // Footer
-  const footer = document.createElement('div');
-  footer.className = 'qo-footer';
-  const statusEl = document.createElement('span');
-  statusEl.className = 'qo-status';
+  const footer = document.createElement("div");
+  footer.className = "qo-footer";
+  const statusEl = document.createElement("span");
+  statusEl.className = "qo-status";
 
-  const openBtn = document.createElement('button');
-  openBtn.type = 'button';
-  openBtn.className = 'qo-open-btn';
-  openBtn.textContent = 'MarkVault X を開く';
-  openBtn.addEventListener('click', () => {
+  const openBtn = document.createElement("button");
+  openBtn.type = "button";
+  openBtn.className = "qo-open-btn";
+  openBtn.textContent = "MarkVault X を開く";
+  openBtn.addEventListener("click", () => {
     session?.callbacks.onOpenDashboard();
   });
 
@@ -709,7 +718,7 @@ function renderPopup(): void {
   const sortedTags = sortQuickTags(tags, current.sortMode, tagCounts);
 
   const qRaw = current.searchQuery.trim();
-  const qLower = qRaw.replace(/^#+/, '').toLowerCase();
+  const qLower = qRaw.replace(/^#+/, "").toLowerCase();
 
   const filteredFolders = qRaw
     ? sortedFolders.filter((f) => matchesOrgQuery(f.name, qRaw))
@@ -719,27 +728,26 @@ function renderPopup(): void {
     : sortedTags;
 
   const exactFolderExists =
-    qLower.length > 0 &&
-    folders.some((f) => f.name.toLowerCase() === qLower);
+    qLower.length > 0 && folders.some((f) => f.name.toLowerCase() === qLower);
   const exactTagExists =
     qLower.length > 0 && tags.some((t) => t.name.toLowerCase() === qLower);
 
   const recentQuick =
-    current.sortMode !== 'recent' && qLower.length === 0
+    current.sortMode !== "recent" && qLower.length === 0
       ? getRecentQuickStrip(folders, tags)
       : [];
 
   // Header updates
   if (current.authorHandle) {
     shell.handleEl.textContent = `@${current.authorHandle}`;
-    shell.handleEl.style.display = '';
+    shell.handleEl.style.display = "";
   } else {
-    shell.handleEl.textContent = '';
-    shell.handleEl.style.display = 'none';
+    shell.handleEl.textContent = "";
+    shell.handleEl.style.display = "none";
   }
 
-  shell.revBtn.className = `qo-rev-btn${current.state.isReviewed ? ' is-active' : ''}`;
-  shell.revBtn.textContent = current.state.isReviewed ? '✓ 整理済' : '未整理';
+  shell.revBtn.className = `qo-rev-btn${current.state.isReviewed ? " is-active" : ""}`;
+  shell.revBtn.textContent = current.state.isReviewed ? "✓ 整理済" : "未整理";
 
   // Input sync without disturbing active IME composition
   if (!shell.isComposing() && shell.input.value !== current.searchQuery) {
@@ -748,10 +756,10 @@ function renderPopup(): void {
 
   // Sort button active state
   for (const btn of shell.sortPills.querySelectorAll<HTMLButtonElement>(
-    '.qo-sort-btn',
+    ".qo-sort-btn",
   )) {
     const isActive = btn.dataset.sortMode === current.sortMode;
-    btn.classList.toggle('is-active', isActive);
+    btn.classList.toggle("is-active", isActive);
   }
 
   // Body rebuild (input remains untouched in DOM)
@@ -759,31 +767,30 @@ function renderPopup(): void {
   body.replaceChildren();
 
   if (qLower.length > 0 && (!exactFolderExists || !exactTagExists)) {
-    const createRow = document.createElement('div');
-    createRow.className = 'qo-create-row';
+    const createRow = document.createElement("div");
+    createRow.className = "qo-create-row";
     if (!exactFolderExists) {
-      const cleanName = qRaw.replace(/^#+/, '').trim();
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'qo-create-btn';
+      const cleanName = qRaw.replace(/^#+/, "").trim();
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "qo-create-btn";
       btn.textContent = `+ フォルダ「${cleanName}」`;
-      btn.addEventListener('click', () => {
+      btn.addEventListener("click", () => {
         if (!session || session.busy) return;
         session.busy = true;
-        session.statusMessage = 'フォルダを作成中...';
+        session.statusMessage = "フォルダを作成中...";
         renderPopup();
         void session.callbacks
-          .onCreateAndAssign('folder', cleanName)
+          .onCreateAndAssign("folder", cleanName)
           .then((nextState) => {
             if (!session) return;
             session.busy = false;
             if (nextState?.ok) {
               session.state = nextState;
-              session.searchQuery = '';
+              session.searchQuery = "";
               session.statusMessage = `フォルダ「${cleanName}」を追加`;
             } else {
-              session.statusMessage =
-                nextState?.error ?? '作成に失敗しました';
+              session.statusMessage = nextState?.error ?? "作成に失敗しました";
             }
             renderPopup();
             scheduleAutoHide(8000);
@@ -792,28 +799,27 @@ function renderPopup(): void {
       createRow.appendChild(btn);
     }
     if (!exactTagExists) {
-      const cleanName = qRaw.replace(/^#+/, '').trim();
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'qo-create-btn';
+      const cleanName = qRaw.replace(/^#+/, "").trim();
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "qo-create-btn";
       btn.textContent = `+ タグ「#${cleanName}」`;
-      btn.addEventListener('click', () => {
+      btn.addEventListener("click", () => {
         if (!session || session.busy) return;
         session.busy = true;
-        session.statusMessage = 'タグを作成中...';
+        session.statusMessage = "タグを作成中...";
         renderPopup();
         void session.callbacks
-          .onCreateAndAssign('tag', cleanName)
+          .onCreateAndAssign("tag", cleanName)
           .then((nextState) => {
             if (!session) return;
             session.busy = false;
             if (nextState?.ok) {
               session.state = nextState;
-              session.searchQuery = '';
+              session.searchQuery = "";
               session.statusMessage = `タグ「#${cleanName}」を追加`;
             } else {
-              session.statusMessage =
-                nextState?.error ?? '作成に失敗しました';
+              session.statusMessage = nextState?.error ?? "作成に失敗しました";
             }
             renderPopup();
             scheduleAutoHide(8000);
@@ -826,36 +832,37 @@ function renderPopup(): void {
 
   // Recent quick strip when viewing count_desc or custom
   if (recentQuick.length > 0) {
-    const sec = document.createElement('div');
-    const secTitle = document.createElement('div');
-    secTitle.className = 'qo-section-title';
-    secTitle.textContent = '最近使用（クイック）';
+    const sec = document.createElement("div");
+    const secTitle = document.createElement("div");
+    secTitle.className = "qo-section-title";
+    secTitle.textContent = "最近使用（クイック）";
     sec.appendChild(secTitle);
 
-    const chips = document.createElement('div');
-    chips.className = 'qo-chips';
+    const chips = document.createElement("div");
+    chips.className = "qo-chips";
     for (const item of recentQuick) {
       const isSelected =
-        item.kind === 'folder'
+        item.kind === "folder"
           ? assignedFolders.has(item.id)
           : assignedTags.has(item.id);
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = `qo-chip qo-chip-recent${isSelected ? ' is-selected' : ''}`;
-      const dot = document.createElement('span');
-      dot.className = 'qo-dot';
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `qo-chip qo-chip-recent${isSelected ? " is-selected" : ""}`;
+      const dot = document.createElement("span");
+      dot.className = "qo-dot";
       dot.style.backgroundColor = item.color;
-      const lbl = document.createElement('span');
-      lbl.className = 'qo-chip-label';
-      lbl.textContent = item.kind === 'folder' ? `📁 ${item.label}` : item.label;
+      const lbl = document.createElement("span");
+      lbl.className = "qo-chip-label";
+      lbl.textContent =
+        item.kind === "folder" ? `📁 ${item.label}` : item.label;
       chip.append(dot, lbl);
-      chip.addEventListener('click', () => {
+      chip.addEventListener("click", () => {
         if (!session || session.busy) return;
         session.busy = true;
-        session.statusMessage = '保存中...';
+        session.statusMessage = "保存中...";
         renderPopup();
         const op =
-          item.kind === 'folder'
+          item.kind === "folder"
             ? session.callbacks.onToggleFolder(item.id)
             : session.callbacks.onToggleTag(item.id);
         void op.then((nextState) => {
@@ -863,9 +870,9 @@ function renderPopup(): void {
           session.busy = false;
           if (nextState?.ok) {
             session.state = nextState;
-            session.statusMessage = '保存しました';
+            session.statusMessage = "保存しました";
           } else {
-            session.statusMessage = nextState?.error ?? '保存に失敗しました';
+            session.statusMessage = nextState?.error ?? "保存に失敗しました";
           }
           renderPopup();
           scheduleAutoHide(8000);
@@ -878,51 +885,53 @@ function renderPopup(): void {
   }
 
   // Folders section
-  const folderSec = document.createElement('div');
-  const folderTitle = document.createElement('div');
-  folderTitle.className = 'qo-section-title';
+  const folderSec = document.createElement("div");
+  const folderTitle = document.createElement("div");
+  folderTitle.className = "qo-section-title";
   folderTitle.textContent = `フォルダ (${filteredFolders.length})`;
   folderSec.appendChild(folderTitle);
 
   if (filteredFolders.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'qo-empty';
-    empty.textContent = qLower ? '一致するフォルダなし' : 'フォルダがありません';
+    const empty = document.createElement("div");
+    empty.className = "qo-empty";
+    empty.textContent = qLower
+      ? "一致するフォルダなし"
+      : "フォルダがありません";
     folderSec.appendChild(empty);
   } else {
-    const chips = document.createElement('div');
-    chips.className = 'qo-chips';
+    const chips = document.createElement("div");
+    chips.className = "qo-chips";
     for (const f of filteredFolders.slice(0, 18)) {
       const isSelected = assignedFolders.has(f.id);
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = `qo-chip${isSelected ? ' is-selected' : ''}`;
-      const dot = document.createElement('span');
-      dot.className = 'qo-dot';
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `qo-chip${isSelected ? " is-selected" : ""}`;
+      const dot = document.createElement("span");
+      dot.className = "qo-dot";
       dot.style.backgroundColor = f.color;
-      const lbl = document.createElement('span');
-      lbl.className = 'qo-chip-label';
-      lbl.textContent = `${isSelected ? '✓ ' : ''}${f.name}`;
+      const lbl = document.createElement("span");
+      lbl.className = "qo-chip-label";
+      lbl.textContent = `${isSelected ? "✓ " : ""}${f.name}`;
       chip.append(dot, lbl);
-      if (current.sortMode === 'count_desc') {
-        const cnt = document.createElement('span');
-        cnt.className = 'qo-chip-count';
+      if (current.sortMode === "count_desc") {
+        const cnt = document.createElement("span");
+        cnt.className = "qo-chip-count";
         cnt.textContent = String(folderCounts[f.id] ?? 0);
         chip.appendChild(cnt);
       }
-      chip.addEventListener('click', () => {
+      chip.addEventListener("click", () => {
         if (!session || session.busy) return;
         session.busy = true;
-        session.statusMessage = '保存中...';
+        session.statusMessage = "保存中...";
         renderPopup();
         void session.callbacks.onToggleFolder(f.id).then((nextState) => {
           if (!session) return;
           session.busy = false;
           if (nextState?.ok) {
             session.state = nextState;
-            session.statusMessage = 'フォルダを更新しました';
+            session.statusMessage = "フォルダを更新しました";
           } else {
-            session.statusMessage = nextState?.error ?? '更新に失敗しました';
+            session.statusMessage = nextState?.error ?? "更新に失敗しました";
           }
           renderPopup();
           scheduleAutoHide(8000);
@@ -935,49 +944,49 @@ function renderPopup(): void {
   body.appendChild(folderSec);
 
   // Tags section
-  const tagSec = document.createElement('div');
-  const tagTitle = document.createElement('div');
-  tagTitle.className = 'qo-section-title';
+  const tagSec = document.createElement("div");
+  const tagTitle = document.createElement("div");
+  tagTitle.className = "qo-section-title";
   tagTitle.textContent = `タグ (${filteredTags.length})`;
   tagSec.appendChild(tagTitle);
 
   if (filteredTags.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'qo-empty';
-    empty.textContent = qLower ? '一致するタグなし' : 'タグがありません';
+    const empty = document.createElement("div");
+    empty.className = "qo-empty";
+    empty.textContent = qLower ? "一致するタグなし" : "タグがありません";
     tagSec.appendChild(empty);
   } else {
     const createTagChip = (t: Tag): HTMLButtonElement => {
       const isSelected = assignedTags.has(t.id);
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = `qo-chip${isSelected ? ' is-selected' : ''}`;
-      const dot = document.createElement('span');
-      dot.className = 'qo-dot';
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `qo-chip${isSelected ? " is-selected" : ""}`;
+      const dot = document.createElement("span");
+      dot.className = "qo-dot";
       dot.style.backgroundColor = t.color;
-      const lbl = document.createElement('span');
-      lbl.className = 'qo-chip-label';
-      lbl.textContent = `${isSelected ? '✓ ' : ''}#${t.name}`;
+      const lbl = document.createElement("span");
+      lbl.className = "qo-chip-label";
+      lbl.textContent = `${isSelected ? "✓ " : ""}#${t.name}`;
       chip.append(dot, lbl);
-      if (current.sortMode === 'count_desc') {
-        const cnt = document.createElement('span');
-        cnt.className = 'qo-chip-count';
+      if (current.sortMode === "count_desc") {
+        const cnt = document.createElement("span");
+        cnt.className = "qo-chip-count";
         cnt.textContent = String(tagCounts[t.id] ?? 0);
         chip.appendChild(cnt);
       }
-      chip.addEventListener('click', () => {
+      chip.addEventListener("click", () => {
         if (!session || session.busy) return;
         session.busy = true;
-        session.statusMessage = '保存中...';
+        session.statusMessage = "保存中...";
         renderPopup();
         void session.callbacks.onToggleTag(t.id).then((nextState) => {
           if (!session) return;
           session.busy = false;
           if (nextState?.ok) {
             session.state = nextState;
-            session.statusMessage = 'タグを更新しました';
+            session.statusMessage = "タグを更新しました";
           } else {
-            session.statusMessage = nextState?.error ?? '更新に失敗しました';
+            session.statusMessage = nextState?.error ?? "更新に失敗しました";
           }
           renderPopup();
           scheduleAutoHide(8000);
@@ -986,29 +995,29 @@ function renderPopup(): void {
       return chip;
     };
 
-    if (current.sortMode === 'by_folder') {
+    if (current.sortMode === "by_folder") {
       const groups = groupTagsByFolder(filteredTags, sortedFolders);
-      const groupsEl = document.createElement('div');
-      groupsEl.className = 'qo-folder-groups';
+      const groupsEl = document.createElement("div");
+      groupsEl.className = "qo-folder-groups";
       for (const group of groups) {
-        const groupEl = document.createElement('div');
-        groupEl.className = 'qo-folder-group';
+        const groupEl = document.createElement("div");
+        groupEl.className = "qo-folder-group";
 
-        const headerEl = document.createElement('div');
-        headerEl.className = 'qo-folder-group-header';
-        const dot = document.createElement('span');
-        dot.className = 'qo-dot';
-        dot.style.backgroundColor = group.folder?.color ?? '#71717A';
-        const nameEl = document.createElement('span');
-        nameEl.className = 'qo-folder-group-name';
-        nameEl.textContent = group.folder ? `📁 ${group.label}` : '未関連付け';
-        const countEl = document.createElement('span');
-        countEl.className = 'qo-folder-group-count';
+        const headerEl = document.createElement("div");
+        headerEl.className = "qo-folder-group-header";
+        const dot = document.createElement("span");
+        dot.className = "qo-dot";
+        dot.style.backgroundColor = group.folder?.color ?? "#71717A";
+        const nameEl = document.createElement("span");
+        nameEl.className = "qo-folder-group-name";
+        nameEl.textContent = group.folder ? `📁 ${group.label}` : "未関連付け";
+        const countEl = document.createElement("span");
+        countEl.className = "qo-folder-group-count";
         countEl.textContent = String(group.tags.length);
         headerEl.append(dot, nameEl, countEl);
 
-        const chips = document.createElement('div');
-        chips.className = 'qo-chips';
+        const chips = document.createElement("div");
+        chips.className = "qo-chips";
         for (const t of group.tags) {
           chips.appendChild(createTagChip(t));
         }
@@ -1018,8 +1027,8 @@ function renderPopup(): void {
       }
       tagSec.appendChild(groupsEl);
     } else {
-      const chips = document.createElement('div');
-      chips.className = 'qo-chips';
+      const chips = document.createElement("div");
+      chips.className = "qo-chips";
       for (const t of filteredTags.slice(0, 20)) {
         chips.appendChild(createTagChip(t));
       }
@@ -1030,27 +1039,28 @@ function renderPopup(): void {
 
   // Footer status update
   shell.statusEl.textContent =
-    current.statusMessage ?? 'ブックマークを同期しました';
+    current.statusMessage ?? "ブックマークを同期しました";
 }
 
-function applyQuickPopupHostStyles(
-  host: HTMLElement,
-  bottomPx: number,
-): void {
-  host.style.setProperty('all', 'initial', 'important');
-  host.style.setProperty('position', 'fixed', 'important');
+function applyQuickPopupHostStyles(host: HTMLElement, bottomPx: number): void {
+  host.style.setProperty("all", "initial", "important");
+  host.style.setProperty("position", "fixed", "important");
   host.style.setProperty(
-    'right',
-    'clamp(20px, calc(100vw - 380px), 96px)',
-    'important',
+    "right",
+    "clamp(20px, calc(100vw - 380px), 96px)",
+    "important",
   );
-  host.style.setProperty('bottom', `${bottomPx}px`, 'important');
-  host.style.setProperty('z-index', '2147483647', 'important');
-  host.style.setProperty('width', 'min(360px, calc(100vw - 32px))', 'important');
-  host.style.setProperty('display', 'block', 'important');
-  host.style.setProperty('visibility', 'visible', 'important');
-  host.style.setProperty('opacity', '1', 'important');
-  host.style.setProperty('pointer-events', 'auto', 'important');
+  host.style.setProperty("bottom", `${bottomPx}px`, "important");
+  host.style.setProperty("z-index", "2147483647", "important");
+  host.style.setProperty(
+    "width",
+    "min(360px, calc(100vw - 32px))",
+    "important",
+  );
+  host.style.setProperty("display", "block", "important");
+  host.style.setProperty("visibility", "visible", "important");
+  host.style.setProperty("opacity", "1", "important");
+  host.style.setProperty("pointer-events", "auto", "important");
 }
 
 export function showQuickOrganizerPopup(params: {
@@ -1070,12 +1080,12 @@ export function showQuickOrganizerPopup(params: {
     mountRoot.appendChild(host);
   }
   if (!host) {
-    host = document.createElement('div');
+    host = document.createElement("div");
     host.id = QUICK_ORGANIZER_HOST_ID;
     mountRoot.appendChild(host);
-    shadowRootRef = host.attachShadow({ mode: 'open' });
+    shadowRootRef = host.attachShadow({ mode: "open" });
   } else if (!shadowRootRef) {
-    shadowRootRef = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+    shadowRootRef = host.shadowRoot ?? host.attachShadow({ mode: "open" });
   }
 
   applyQuickPopupHostStyles(host, bottomPx);
@@ -1084,12 +1094,12 @@ export function showQuickOrganizerPopup(params: {
   const initialSortMode: QuickSortMode =
     persistedQuickSortMode !== null
       ? persistedQuickSortMode
-      : rawTagSort === 'recent' ||
-          rawTagSort === 'count_desc' ||
-          rawTagSort === 'custom' ||
-          rawTagSort === 'by_folder'
+      : rawTagSort === "recent" ||
+          rawTagSort === "count_desc" ||
+          rawTagSort === "custom" ||
+          rawTagSort === "by_folder"
         ? rawTagSort
-        : 'recent';
+        : "recent";
 
   session = {
     state: params.state,
@@ -1097,17 +1107,17 @@ export function showQuickOrganizerPopup(params: {
     tweetText: params.tweetPreview?.text,
     offsetAboveWidget: params.offsetAboveWidget,
     callbacks: params.callbacks,
-    searchQuery: '',
+    searchQuery: "",
     sortMode: initialSortMode,
     busy: false,
-    statusMessage: 'X ブックマークを同期しました',
+    statusMessage: "X ブックマークを同期しました",
     hovered: false,
     inputFocused: false,
     timerId: null,
   };
 
   if (!escListenerBound) {
-    window.addEventListener('keydown', handleEscapeKey);
+    window.addEventListener("keydown", handleEscapeKey);
     escListenerBound = true;
   }
 
@@ -1134,18 +1144,18 @@ export function showQuickRemovePrompt(params: {
     mountRoot.appendChild(host);
   }
   if (!host) {
-    host = document.createElement('div');
+    host = document.createElement("div");
     host.id = QUICK_ORGANIZER_HOST_ID;
     mountRoot.appendChild(host);
-    shadowRootRef = host.attachShadow({ mode: 'open' });
+    shadowRootRef = host.attachShadow({ mode: "open" });
   } else if (!shadowRootRef) {
-    shadowRootRef = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
+    shadowRootRef = host.shadowRoot ?? host.attachShadow({ mode: "open" });
   }
 
   applyQuickPopupHostStyles(host, bottomPx);
 
   if (!escListenerBound) {
-    window.addEventListener('keydown', handleEscapeKey);
+    window.addEventListener("keydown", handleEscapeKey);
     escListenerBound = true;
   }
 
@@ -1164,8 +1174,8 @@ export function showQuickRemovePrompt(params: {
   };
 
   const root = shadowRootRef;
-  root.innerHTML = '';
-  const styleEl = document.createElement('style');
+  root.innerHTML = "";
+  const styleEl = document.createElement("style");
   styleEl.textContent = `
     :host { all: initial; }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
@@ -1262,69 +1272,69 @@ export function showQuickRemovePrompt(params: {
     }
   `;
 
-  const card = document.createElement('div');
-  card.className = 'qr-card';
-  card.addEventListener('mouseenter', () => {
+  const card = document.createElement("div");
+  card.className = "qr-card";
+  card.addEventListener("mouseenter", () => {
     hovered = true;
     if (removePromptTimerId !== null) {
       window.clearTimeout(removePromptTimerId);
       removePromptTimerId = null;
     }
   });
-  card.addEventListener('mouseleave', () => {
+  card.addEventListener("mouseleave", () => {
     hovered = false;
     scheduleRemoveAutoHide(5000);
   });
 
-  const top = document.createElement('div');
-  top.className = 'qr-top';
+  const top = document.createElement("div");
+  top.className = "qr-top";
 
-  const textWrap = document.createElement('div');
-  const titleEl = document.createElement('div');
-  titleEl.className = 'qr-title';
-  titleEl.textContent = 'X のブックマークを解除しました';
+  const textWrap = document.createElement("div");
+  const titleEl = document.createElement("div");
+  titleEl.className = "qr-title";
+  titleEl.textContent = "X のブックマークを解除しました";
 
-  const subEl = document.createElement('div');
-  subEl.className = 'qr-sub';
+  const subEl = document.createElement("div");
+  subEl.className = "qr-sub";
   if (params.authorHandle) {
-    const handleSpan = document.createElement('span');
-    handleSpan.className = 'qr-handle';
+    const handleSpan = document.createElement("span");
+    handleSpan.className = "qr-handle";
     handleSpan.textContent = `@${params.authorHandle} `;
     subEl.appendChild(handleSpan);
   }
-  const msgSpan = document.createElement('span');
-  msgSpan.textContent = 'MarkVault X からも削除しますか？';
+  const msgSpan = document.createElement("span");
+  msgSpan.textContent = "MarkVault X からも削除しますか？";
   subEl.appendChild(msgSpan);
 
   textWrap.append(titleEl, subEl);
 
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'qr-close';
-  closeBtn.textContent = '×';
-  closeBtn.setAttribute('aria-label', '閉じる');
-  closeBtn.addEventListener('click', closeQuickOrganizerPopup);
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "qr-close";
+  closeBtn.textContent = "×";
+  closeBtn.setAttribute("aria-label", "閉じる");
+  closeBtn.addEventListener("click", closeQuickOrganizerPopup);
 
   top.append(textWrap, closeBtn);
 
-  const actions = document.createElement('div');
-  actions.className = 'qr-actions';
+  const actions = document.createElement("div");
+  actions.className = "qr-actions";
 
-  const keepBtn = document.createElement('button');
-  keepBtn.type = 'button';
-  keepBtn.className = 'qr-btn qr-btn-keep';
-  keepBtn.textContent = '残す';
-  keepBtn.addEventListener('click', closeQuickOrganizerPopup);
+  const keepBtn = document.createElement("button");
+  keepBtn.type = "button";
+  keepBtn.className = "qr-btn qr-btn-keep";
+  keepBtn.textContent = "残す";
+  keepBtn.addEventListener("click", closeQuickOrganizerPopup);
 
-  const trashBtn = document.createElement('button');
-  trashBtn.type = 'button';
-  trashBtn.className = 'qr-btn qr-btn-trash';
-  trashBtn.textContent = 'ゴミ箱へ移動';
+  const trashBtn = document.createElement("button");
+  trashBtn.type = "button";
+  trashBtn.className = "qr-btn qr-btn-trash";
+  trashBtn.textContent = "ゴミ箱へ移動";
 
-  const permBtn = document.createElement('button');
-  permBtn.type = 'button';
-  permBtn.className = 'qr-btn qr-btn-perm';
-  permBtn.textContent = '完全に削除';
+  const permBtn = document.createElement("button");
+  permBtn.type = "button";
+  permBtn.className = "qr-btn qr-btn-perm";
+  permBtn.textContent = "完全に削除";
 
   const setButtonsBusy = (nextBusy: boolean) => {
     busy = nextBusy;
@@ -1333,30 +1343,30 @@ export function showQuickRemovePrompt(params: {
     permBtn.disabled = nextBusy;
   };
 
-  trashBtn.addEventListener('click', () => {
+  trashBtn.addEventListener("click", () => {
     if (busy) return;
     setButtonsBusy(true);
-    trashBtn.textContent = '移動中...';
+    trashBtn.textContent = "移動中...";
     void params.onTrash().then((ok) => {
       if (ok) {
         closeQuickOrganizerPopup();
       } else {
         setButtonsBusy(false);
-        trashBtn.textContent = 'ゴミ箱へ移動';
+        trashBtn.textContent = "ゴミ箱へ移動";
       }
     });
   });
 
-  permBtn.addEventListener('click', () => {
+  permBtn.addEventListener("click", () => {
     if (busy) return;
     setButtonsBusy(true);
-    permBtn.textContent = '削除中...';
+    permBtn.textContent = "削除中...";
     void params.onPermanentDelete().then((ok) => {
       if (ok) {
         closeQuickOrganizerPopup();
       } else {
         setButtonsBusy(false);
-        permBtn.textContent = '完全に削除';
+        permBtn.textContent = "完全に削除";
       }
     });
   });

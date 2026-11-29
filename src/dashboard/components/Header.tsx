@@ -1,7 +1,6 @@
-import { startTransition, useEffect, useRef, useState } from 'react';
+import { startTransition, useEffect, useRef, useState } from "react";
 import {
   ArrowDownUp,
-  Bookmark,
   ChevronDown,
   Columns3,
   Folder,
@@ -16,13 +15,13 @@ import {
   Users,
   X,
   Zap,
-} from 'lucide-react';
-import { useDashboardStore } from '../store/useDashboardStore';
-import { hasOpenColorPicker } from '../utils/modalStack';
-import { HeaderMediaFilters } from './HeaderMediaFilters';
-import { Tooltip } from './Tooltip';
-import type { ComiketHealthResult } from '../../background/comiketBridge';
-import type { Account, LayoutMode, Tag as TagModel } from '../../types';
+} from "lucide-react";
+import { useDashboardStore } from "../store/useDashboardStore";
+import { hasOpenColorPicker } from "../utils/modalStack";
+import { HeaderMediaFilters } from "./HeaderMediaFilters";
+import { Tooltip } from "./Tooltip";
+import type { ComiketHealthResult } from "../../background/comiketBridge";
+import type { Account, LayoutMode, Tag as TagModel } from "../../types";
 
 export interface CandidateTagItem {
   tag: TagModel;
@@ -38,17 +37,26 @@ function estimateTextPx(text: string): number {
 }
 
 const SEARCH_OPERATOR_EXAMPLES: Array<{ syntax: string; desc: string }> = [
-  { syntax: 'A OR B', desc: 'いずれかに一致 (AND / 空白で両方一致)' },
-  { syntax: '(A OR B) C', desc: '括弧でグルーピング (-(...) でグループ除外)' },
-  { syntax: '"完全一致"', desc: 'フレーズ検索' },
-  { syntax: '-除外ワード', desc: '指定語・演算子を除外' },
-  { syntax: '@username', desc: '投稿者ハンドル指定 (from: も可)' },
-  { syntax: '#tag', desc: 'タグ / ハッシュタグ (tag: は付与タグのみ)' },
-  { syntax: 'folder:フォルダ名', desc: '所属フォルダ名で絞り込み' },
-  { syntax: 'has:media', desc: 'メディアあり (photo/video/gif/vault/note/quote/link/thread)' },
-  { syntax: 'is:unreviewed', desc: '未整理のみ (reviewed/quote/vault/archived/hidden)' },
-  { syntax: 'after:2026-11-01', desc: '指定日以降の投稿 (before: で以前)' },
-  { syntax: 'sent:comiket', desc: 'コミケツール送信済 (-sent:comiket で未送信)' },
+  { syntax: "A OR B", desc: "いずれかに一致 (AND / 空白で両方一致)" },
+  { syntax: "(A OR B) C", desc: "括弧でグルーピング (-(...) でグループ除外)" },
+  { syntax: '"完全一致"', desc: "フレーズ検索" },
+  { syntax: "-除外ワード", desc: "指定語・演算子を除外" },
+  { syntax: "@username", desc: "投稿者ハンドル指定 (from: も可)" },
+  { syntax: "#tag", desc: "タグ / ハッシュタグ (tag: は付与タグのみ)" },
+  { syntax: "folder:フォルダ名", desc: "所属フォルダ名で絞り込み" },
+  {
+    syntax: "has:media",
+    desc: "メディアあり (photo/video/gif/vault/note/quote/link/thread)",
+  },
+  {
+    syntax: "is:unreviewed",
+    desc: "未整理のみ (reviewed/quote/vault/archived/hidden)",
+  },
+  { syntax: "after:2026-11-01", desc: "指定日以降の投稿 (before: で以前)" },
+  {
+    syntax: "sent:comiket",
+    desc: "コミケツール送信済 (-sent:comiket で未送信)",
+  },
 ];
 
 interface HeaderProps {
@@ -139,15 +147,15 @@ export function Header({
     const btn = searchClearBtnRef.current;
     if (!btn) return;
     if (hasText) {
-      btn.classList.remove('pointer-events-none', 'opacity-0');
-      btn.classList.add('opacity-100');
+      btn.classList.remove("pointer-events-none", "opacity-0");
+      btn.classList.add("opacity-100");
       btn.tabIndex = 0;
-      btn.setAttribute('aria-hidden', 'false');
+      btn.setAttribute("aria-hidden", "false");
     } else {
-      btn.classList.remove('opacity-100');
-      btn.classList.add('pointer-events-none', 'opacity-0');
+      btn.classList.remove("opacity-100");
+      btn.classList.add("pointer-events-none", "opacity-0");
       btn.tabIndex = -1;
-      btn.setAttribute('aria-hidden', 'true');
+      btn.setAttribute("aria-hidden", "true");
     }
   };
 
@@ -156,10 +164,10 @@ export function Header({
     prevSearchQueryRef.current = searchQuery;
     const el = searchInputRef.current;
     if (!el) return;
-    if (searchQuery === '') {
+    if (searchQuery === "") {
       searchComposingRef.current = false;
-      if (el.value !== '') {
-        el.value = '';
+      if (el.value !== "") {
+        el.value = "";
       }
       syncSearchClearButton(false);
     } else if (!searchComposingRef.current && el.value !== searchQuery) {
@@ -198,15 +206,14 @@ export function Header({
         innerContentWidth,
         rightControlsWidth: rightRect ? Math.max(0, rightRect.width) : 0,
         isWideLayout:
-          window.innerWidth >= 768 &&
-          innerContentWidth > searchRect.width + 24,
+          window.innerWidth >= 768 && innerContentWidth > searchRect.width + 24,
       });
     };
 
     update();
-    if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', update);
-      return () => window.removeEventListener('resize', update);
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
     }
     const observer = new ResizeObserver(update);
     observer.observe(inner);
@@ -229,54 +236,55 @@ export function Header({
         setSearchHelpOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
   useEffect(() => {
     if (!searchHelpOpen && !menuOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') {
+      if (e.key === "Escape") {
         if (hasOpenColorPicker()) return;
         setSearchHelpOpen(false);
         setMenuOpen(false);
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
   }, [searchHelpOpen, menuOpen]);
 
-  const currentAccount = accounts.find((a) => a.id === resolvedAccountId) ?? null;
+  const currentAccount =
+    accounts.find((a) => a.id === resolvedAccountId) ?? null;
 
   const accountButtonLabel =
-    accountScope.mode === 'all'
+    accountScope.mode === "all"
       ? `すべて統合 (${accounts.length})`
-      : accountScope.mode === 'account'
+      : accountScope.mode === "account"
         ? currentAccount
           ? `@${currentAccount.handle || currentAccount.id}`
-          : 'アカウント選択'
+          : "アカウント選択"
         : currentAccount
           ? `@${currentAccount.handle || currentAccount.id}`
-          : '現在のアカウント';
+          : "現在のアカウント";
 
   const layoutOptions: Array<{
     mode: LayoutMode;
     label: string;
     icon: typeof Columns3;
   }> = [
-    { mode: 'masonry', label: '自由グリッド', icon: Columns3 },
-    { mode: 'grid', label: 'グリッド', icon: LayoutGrid },
-    { mode: 'list', label: 'リスト', icon: LayoutList },
+    { mode: "masonry", label: "自由グリッド", icon: Columns3 },
+    { mode: "grid", label: "グリッド", icon: LayoutGrid },
+    { mode: "list", label: "リスト", icon: LayoutList },
   ];
 
   const handleBrandClick = () => {
-    setActiveTab('bookmarks');
-    setViewStatusMode('normal');
+    setActiveTab("bookmarks");
+    setViewStatusMode("normal");
     clearFolderFilters();
     clearTagFilters();
     resetFilters();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const appendSearchOperator = (syntax: string) => {
@@ -331,9 +339,7 @@ export function Header({
   let estimatedCandidateWidth = 0;
   for (const entry of candidateTags) {
     const pillWidth =
-      estimateTextPx(entry.tag.name) +
-      estimateTextPx(String(entry.count)) +
-      54;
+      estimateTextPx(entry.tag.name) + estimateTextPx(String(entry.count)) + 54;
     const needed =
       visibleCandidates.length > 0 ? GAP_PX + pillWidth : pillWidth;
     if (estimatedCandidateWidth + needed <= remainingWidthOnLastLine) {
@@ -380,14 +386,44 @@ export function Header({
           <button
             type="button"
             onClick={handleBrandClick}
-            className="flex items-center gap-2.5 rounded-lg py-0.5 pr-1 text-left transition hover:opacity-85"
+            className="flex items-center gap-2.5 rounded-lg py-0.5 pr-1 text-left transition hover:opacity-90"
           >
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#3B82F6]/30 bg-[#3B82F6]/15 text-[#3B82F6]">
-              <Bookmark className="h-4 w-4" />
+            <div
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px]"
+              style={{
+                background:
+                  "linear-gradient(140deg, #3b82f6 0%, #2563eb 55%, #10b981 100%)",
+                boxShadow:
+                  "inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 4px 14px rgba(59, 130, 246, 0.35)",
+              }}
+            >
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M6 4.5C6 3.67157 6.67157 3 7.5 3H16.5C17.3284 3 18 3.67157 18 4.5V20.2C18 20.84 17.27 21.21 16.75 20.83L12 17.35L7.25 20.83C6.73 21.21 6 20.84 6 20.2V4.5Z"
+                  fill="#ffffff"
+                  fillOpacity="0.96"
+                />
+                <path
+                  d="M9.4 9.5L11.2 11.3L14.9 7.6"
+                  stroke="#1d4ed8"
+                  strokeWidth="2.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-sm font-bold tracking-tight text-[#F4F4F6]">
-                MarkVault X
+              <span className="text-[15px] font-extrabold tracking-tight text-[#F4F4F6]">
+                MarkVault{" "}
+                <span className="bg-gradient-to-r from-[#60a5fa] to-[#34d399] bg-clip-text text-transparent">
+                  X
+                </span>
               </span>
             </div>
           </button>
@@ -436,7 +472,7 @@ export function Header({
                   e.keyCode === 229 ||
                   searchComposingRef.current
                 ) {
-                  if (e.key === 'Enter') {
+                  if (e.key === "Enter") {
                     e.preventDefault();
                   }
                 }
@@ -452,19 +488,17 @@ export function Header({
                 aria-hidden={!searchQuery}
                 onClick={() => {
                   searchComposingRef.current = false;
-                  prevSearchQueryRef.current = '';
+                  prevSearchQueryRef.current = "";
                   if (searchInputRef.current) {
-                    searchInputRef.current.value = '';
+                    searchInputRef.current.value = "";
                     searchInputRef.current.focus();
                   }
                   syncSearchClearButton(false);
-                  setSearchQuery('');
+                  setSearchQuery("");
                 }}
                 aria-label="検索をクリア"
                 className={`rounded-full p-1 text-[#8E8E98] transition hover:bg-[#26262C] hover:text-[#F4F4F6] ${
-                  searchQuery
-                    ? 'opacity-100'
-                    : 'pointer-events-none opacity-0'
+                  searchQuery ? "opacity-100" : "pointer-events-none opacity-0"
                 }`}
               >
                 <X className="h-3.5 w-3.5" />
@@ -477,8 +511,8 @@ export function Header({
                       const next = !prev;
                       if (next) {
                         window.dispatchEvent(
-                          new CustomEvent('markvault:tutorial-action', {
-                            detail: { action: 'search' },
+                          new CustomEvent("markvault:tutorial-action", {
+                            detail: { action: "search" },
                           }),
                         );
                       }
@@ -488,8 +522,8 @@ export function Header({
                   aria-label="検索演算子ヘルプ"
                   className={`rounded-full p-1 transition ${
                     searchHelpOpen
-                      ? 'bg-[#3B82F6]/20 text-[#93C5FD]'
-                      : 'text-[#8E8E98] hover:bg-[#26262C] hover:text-[#F4F4F6]'
+                      ? "bg-[#3B82F6]/20 text-[#93C5FD]"
+                      : "text-[#8E8E98] hover:bg-[#26262C] hover:text-[#F4F4F6]"
                   }`}
                 >
                   <HelpCircle className="h-3.5 w-3.5" />
@@ -519,7 +553,7 @@ export function Header({
                 </div>
                 <div className="grid gap-1 sm:grid-cols-2">
                   {SEARCH_OPERATOR_EXAMPLES.filter(
-                    (op) => comiketEnabled || !op.syntax.includes('comiket'),
+                    (op) => comiketEnabled || !op.syntax.includes("comiket"),
                   ).map((op) => (
                     <button
                       key={op.syntax}
@@ -547,12 +581,12 @@ export function Header({
             <Tooltip label={`フォルダ (${folderCount})`} position="bottom">
               <button
                 type="button"
-                onClick={() => toggleDrawer('folders')}
+                onClick={() => toggleDrawer("folders")}
                 aria-label="フォルダ"
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition ${
-                  activeDrawer === 'folders' || selectedFolderIds.length > 0
-                    ? 'border-[#3B82F6]/70 bg-[#3B82F6]/20 text-[#93C5FD]'
-                    : 'border-[#26262C] bg-[#141418] text-[#8E8E98] hover:border-[#3B82F6]/50 hover:text-[#F4F4F6]'
+                  activeDrawer === "folders" || selectedFolderIds.length > 0
+                    ? "border-[#3B82F6]/70 bg-[#3B82F6]/20 text-[#93C5FD]"
+                    : "border-[#26262C] bg-[#141418] text-[#8E8E98] hover:border-[#3B82F6]/50 hover:text-[#F4F4F6]"
                 }`}
               >
                 <Folder className="h-4 w-4" />
@@ -562,27 +596,30 @@ export function Header({
             <Tooltip label={`タグ (${tagCount})`} position="bottom">
               <button
                 type="button"
-                onClick={() => toggleDrawer('tags')}
+                onClick={() => toggleDrawer("tags")}
                 aria-label="タグ"
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition ${
-                  activeDrawer === 'tags' || selectedTagIds.length > 0
-                    ? 'border-[#3B82F6]/70 bg-[#3B82F6]/20 text-[#93C5FD]'
-                    : 'border-[#26262C] bg-[#141418] text-[#8E8E98] hover:border-[#3B82F6]/50 hover:text-[#F4F4F6]'
+                  activeDrawer === "tags" || selectedTagIds.length > 0
+                    ? "border-[#3B82F6]/70 bg-[#3B82F6]/20 text-[#93C5FD]"
+                    : "border-[#26262C] bg-[#141418] text-[#8E8E98] hover:border-[#3B82F6]/50 hover:text-[#F4F4F6]"
                 }`}
               >
                 <Tag className="h-4 w-4" />
               </button>
             </Tooltip>
 
-            <Tooltip label={`スマートフォルダ (${smartFolderCount})`} position="bottom">
+            <Tooltip
+              label={`スマートフォルダ (${smartFolderCount})`}
+              position="bottom"
+            >
               <button
                 type="button"
-                onClick={() => toggleDrawer('smart')}
+                onClick={() => toggleDrawer("smart")}
                 aria-label="スマートフォルダ"
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition ${
-                  activeDrawer === 'smart' || activeSmartFolderId !== null
-                    ? 'border-[#3B82F6]/70 bg-[#3B82F6]/20 text-[#93C5FD]'
-                    : 'border-[#26262C] bg-[#141418] text-[#8E8E98] hover:border-[#3B82F6]/50 hover:text-[#F4F4F6]'
+                  activeDrawer === "smart" || activeSmartFolderId !== null
+                    ? "border-[#3B82F6]/70 bg-[#3B82F6]/20 text-[#93C5FD]"
+                    : "border-[#26262C] bg-[#141418] text-[#8E8E98] hover:border-[#3B82F6]/50 hover:text-[#F4F4F6]"
                 }`}
               >
                 <Zap className="h-4 w-4" />
@@ -597,8 +634,8 @@ export function Header({
             <Tooltip
               label={
                 comiketHealth?.ok
-                  ? `コミケツール接続中 (${comiketHealth.activeEvent || 'イベント未設定'}) — クリックで再確認`
-                  : 'コミケツール未接続 — クリックで再確認'
+                  ? `コミケツール接続中 (${comiketHealth.activeEvent || "イベント未設定"}) — クリックで再確認`
+                  : "コミケツール未接続 — クリックで再確認"
               }
               position="bottom"
             >
@@ -608,23 +645,23 @@ export function Header({
                 onClick={onRefreshComiketHealth}
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
                   comiketHealth?.ok
-                    ? 'border-[#10B981]/45 bg-[#10B981]/15 text-[#10B981] hover:bg-[#10B981]/25'
-                    : 'border-[#26262C] bg-[#141418] text-[#8E8E98] hover:border-[#3B82F6]/50 hover:text-[#F4F4F6]'
+                    ? "border-[#10B981]/45 bg-[#10B981]/15 text-[#10B981] hover:bg-[#10B981]/25"
+                    : "border-[#26262C] bg-[#141418] text-[#8E8E98] hover:border-[#3B82F6]/50 hover:text-[#F4F4F6]"
                 }`}
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
                     comiketHealthBusy
-                      ? 'animate-pulse bg-amber-400'
+                      ? "animate-pulse bg-amber-400"
                       : comiketHealth?.ok
-                        ? 'bg-[#10B981]'
-                        : 'bg-[#6B6B76]'
+                        ? "bg-[#10B981]"
+                        : "bg-[#6B6B76]"
                   }`}
                 />
                 <span className="max-w-[90px] truncate">
                   {comiketHealth?.ok
-                    ? comiketHealth.activeEvent || 'Comiket'
-                    : '未接続'}
+                    ? comiketHealth.activeEvent || "Comiket"
+                    : "未接続"}
                 </span>
               </button>
             </Tooltip>
@@ -649,7 +686,7 @@ export function Header({
               onClick={() => setMenuOpen((prev) => !prev)}
               className="inline-flex items-center gap-2 rounded-lg border border-[#26262C] bg-[#141418] px-3 py-1.5 text-xs font-medium text-[#F4F4F6] transition hover:border-[#3B82F6]/60 hover:bg-[#1A1A20]"
             >
-              {accountScope.mode === 'all' ? (
+              {accountScope.mode === "all" ? (
                 <Users className="h-3.5 w-3.5 text-[#3B82F6]" />
               ) : currentAccount?.avatarUrl ? (
                 <img
@@ -659,10 +696,12 @@ export function Header({
                 />
               ) : (
                 <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[#3B82F6]/20 text-[10px] font-bold text-[#3B82F6]">
-                  {currentAccount?.handle?.slice(0, 1).toUpperCase() ?? 'X'}
+                  {currentAccount?.handle?.slice(0, 1).toUpperCase() ?? "X"}
                 </span>
               )}
-              <span className="max-w-[130px] truncate">{accountButtonLabel}</span>
+              <span className="max-w-[130px] truncate">
+                {accountButtonLabel}
+              </span>
               <ChevronDown className="h-3.5 w-3.5 text-[#8E8E98]" />
             </button>
 
@@ -674,17 +713,17 @@ export function Header({
                 <button
                   type="button"
                   onClick={() => {
-                    setAccountScope({ mode: 'current' });
+                    setAccountScope({ mode: "current" });
                     setMenuOpen(false);
                   }}
                   className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition ${
-                    accountScope.mode === 'current'
-                      ? 'bg-[#3B82F6]/15 text-[#F4F4F6]'
-                      : 'text-[#8E8E98] hover:bg-[#1A1A20] hover:text-[#F4F4F6]'
+                    accountScope.mode === "current"
+                      ? "bg-[#3B82F6]/15 text-[#F4F4F6]"
+                      : "text-[#8E8E98] hover:bg-[#1A1A20] hover:text-[#F4F4F6]"
                   }`}
                 >
                   <span>現在のアカウント（最新同期）</span>
-                  {accountScope.mode === 'current' && (
+                  {accountScope.mode === "current" && (
                     <span className="h-1.5 w-1.5 rounded-full bg-[#3B82F6]" />
                   )}
                 </button>
@@ -692,17 +731,17 @@ export function Header({
                 <button
                   type="button"
                   onClick={() => {
-                    setAccountScope({ mode: 'all' });
+                    setAccountScope({ mode: "all" });
                     setMenuOpen(false);
                   }}
                   className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition ${
-                    accountScope.mode === 'all'
-                      ? 'bg-[#3B82F6]/15 text-[#F4F4F6]'
-                      : 'text-[#8E8E98] hover:bg-[#1A1A20] hover:text-[#F4F4F6]'
+                    accountScope.mode === "all"
+                      ? "bg-[#3B82F6]/15 text-[#F4F4F6]"
+                      : "text-[#8E8E98] hover:bg-[#1A1A20] hover:text-[#F4F4F6]"
                   }`}
                 >
                   <span>すべてのアカウント（統合表示）</span>
-                  {accountScope.mode === 'all' && (
+                  {accountScope.mode === "all" && (
                     <span className="h-1.5 w-1.5 rounded-full bg-[#3B82F6]" />
                   )}
                 </button>
@@ -714,7 +753,7 @@ export function Header({
                     </div>
                     {accounts.map((acc) => {
                       const isSelected =
-                        accountScope.mode === 'account' &&
+                        accountScope.mode === "account" &&
                         accountScope.accountId === acc.id;
                       return (
                         <button
@@ -722,15 +761,15 @@ export function Header({
                           type="button"
                           onClick={() => {
                             setAccountScope({
-                              mode: 'account',
+                              mode: "account",
                               accountId: acc.id,
                             });
                             setMenuOpen(false);
                           }}
                           className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-xs transition ${
                             isSelected
-                              ? 'bg-[#3B82F6]/15 text-[#F4F4F6]'
-                              : 'text-[#F4F4F6]/85 hover:bg-[#1A1A20]'
+                              ? "bg-[#3B82F6]/15 text-[#F4F4F6]"
+                              : "text-[#F4F4F6]/85 hover:bg-[#1A1A20]"
                           }`}
                         >
                           {acc.avatarUrl ? (
@@ -741,7 +780,7 @@ export function Header({
                             />
                           ) : (
                             <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#26262C] text-[10px] font-bold text-[#F4F4F6]">
-                              {(acc.handle || acc.name || 'X')
+                              {(acc.handle || acc.name || "X")
                                 .slice(0, 1)
                                 .toUpperCase()}
                             </span>
@@ -774,7 +813,7 @@ export function Header({
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981] transition hover:bg-[#10B981]/20 disabled:opacity-50"
               >
                 <HardDrive
-                  className={`h-4 w-4 ${folderSyncBusy ? 'animate-pulse' : ''}`}
+                  className={`h-4 w-4 ${folderSyncBusy ? "animate-pulse" : ""}`}
                 />
               </button>
             </Tooltip>
@@ -785,7 +824,10 @@ export function Header({
             data-tutorial-id="export-settings"
             className="flex items-center gap-1.5"
           >
-            <Tooltip label="インポート / エクスポート・完全バックアップ" position="bottom">
+            <Tooltip
+              label="インポート / エクスポート・完全バックアップ"
+              position="bottom"
+            >
               <button
                 type="button"
                 onClick={onOpenExportImport}
@@ -825,19 +867,20 @@ export function Header({
       {showTagBar && (
         <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-2 px-4 pb-2.5 sm:px-6">
           <div className="min-w-0 flex-1">
-            {(selectedTagObjects.length > 0 || visibleCandidates.length > 0) && (
+            {(selectedTagObjects.length > 0 ||
+              visibleCandidates.length > 0) && (
               <div
                 className={`flex flex-wrap items-center gap-1.5 ${
                   lineCount === 1 && tagOverflowWidth > 0
-                    ? 'justify-center'
-                    : 'justify-start'
+                    ? "justify-center"
+                    : "justify-start"
                 }`}
                 style={
                   tagBandMetrics.isWideLayout
                     ? {
                         marginLeft: `${tagMarginLeft}px`,
                         width: `${computedTagWidth}px`,
-                        maxWidth: '100%',
+                        maxWidth: "100%",
                       }
                     : undefined
                 }
@@ -909,8 +952,8 @@ export function Header({
                     aria-label={label}
                     className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
                       layoutMode === mode
-                        ? 'bg-[#26262C] text-[#F4F4F6]'
-                        : 'text-[#8E8E98] hover:text-[#F4F4F6]'
+                        ? "bg-[#26262C] text-[#F4F4F6]"
+                        : "text-[#8E8E98] hover:text-[#F4F4F6]"
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" />

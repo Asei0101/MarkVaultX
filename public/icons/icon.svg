@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <!-- プロモと同じブルー〜エメラルドのグラデーション -->
+    <linearGradient id="mv-bg-grad" x1="14" y1="8" x2="114" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="55%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <!-- 立体感用のわずかな光沢ハイライト -->
+    <linearGradient id="mv-gloss" x1="64" y1="0" x2="64" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.02" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.12" />
+    </linearGradient>
+  </defs>
+
+  <!-- 角丸ベース -->
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#mv-bg-grad)" />
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="29.25" stroke="url(#mv-gloss)" stroke-width="1.5" />
+
+  <!-- 中央のブックマークリボン -->
+  <g transform="translate(26, 26) scale(3.1667)">
+    <path
+      d="M6 4.5C6 3.67157 6.67157 3 7.5 3H16.5C17.3284 3 18 3.67157 18 4.5V20.2C18 20.84 17.27 21.21 16.75 20.83L12 17.35L7.25 20.83C6.73 21.21 6 20.84 6 20.2V4.5Z"
+      fill="#ffffff"
+      fill-opacity="0.96"
+    />
+    <!-- リボン内のチェックマーク -->
+    <path
+      d="M9.4 9.5L11.2 11.3L14.9 7.6"
+      stroke="#1d4ed8"
+      stroke-width="2.25"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </g>
+</svg>
