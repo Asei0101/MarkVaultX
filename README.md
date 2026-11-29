@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./public/icons/icon-128.png" alt="MarkVault X" width="96" />
+
 # MarkVault X
 
 **X（旧Twitter）のブックマークを完全ローカルで整理・検索・保存できるブラウザ拡張機能**

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./public/icons/icon-128.png" alt="MarkVault X" width="96" />
+
 # MarkVault X
 
 **Local-first bookmark organizer, archiver, and media vault for X (Twitter).**
