@@ -33,11 +33,19 @@ All bookmark metadata, thumbnails, notes, and saved media stay strictly inside y
 - **Inbox Triage & Swipe Mode**: Quickly clear out newly synced bookmarks with keyboard/swipe triage and instant Undo (`Ctrl+Z`).
 - **Quick Organize on X**: Categorize posts into folders or tags right after bookmarking directly from X without switching tabs.
 - **Power Search**: Search across post text, authors, notes, folders, and tags with `AND` / `OR` / grouping and Japanese Kana/Romaji-friendly matching.
-- **Media Vault & Lightbox**: Preserve compressed thumbnails and save original images or videos locally with zoomable lightbox viewing.
+- **Media Vault & Lightbox**: Beyond automatic thumbnail caching, save full-resolution images and MP4 videos locally in `OPFS` with zoomable lightbox viewing. Enable **Auto Vault** on any folder to archive original media automatically the moment you organize a post.
+- **Resilient Against Deleted Posts & Suspended Accounts**: Once synced, post text, quoted posts, and compressed thumbnails are cached locally in `IndexedDB`. Even if the original post is deleted or the author's account is suspended, your saved bookmarks remain viewable inside MarkVault X.
 - **Export, Backup & Local Sync**:
   - Export all, filtered, or currently selected bookmarks to **CSV / JSON / Media Bundle ZIP**.
   - Full backup/restore ZIP and optional local folder sync across devices.
   - Optional local HTTP API integration (`localhost` / `127.0.0.1`, opt-in only).
+
+### Local Archiving & Preservation
+
+MarkVault X keeps your synced bookmarks accessible even when content disappears from X:
+
+- **Automatic Preservation (on sync)**: Post text, author metadata, quoted posts, and lightweight WebP thumbnails (with automatic fallback when original URLs return 404).
+- **Full Media Preservation (Media Vault)**: Save full-resolution images and MP4 videos directly to `OPFS` manually or via **Auto Vault** folders for offline playback and export.
 
 ## Installation
 
