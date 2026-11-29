@@ -2,6 +2,7 @@ import {
   db,
   makeBookmarkTombstoneKey,
   makeEntityTombstoneKey,
+  mergeTweetEntity,
 } from './dexie';
 import { readVaultFile, writeVaultFile } from './opfsVault';
 import {
@@ -29,6 +30,7 @@ import type {
 const SYNC_HANDLE_KEY = 'folderHandle';
 const SYNC_FILENAME = 'markvault-sync-v1.json';
 const VAULT_SUBDIR = 'vault';
+const THUMBNAILS_SUBDIR = 'thumbnails';
 
 export interface FolderSyncPayload {
   version: 1;
@@ -303,15 +305,19 @@ export function mergeFolderSyncPayloads(
     });
   }
 
-  // 2. tweets (prefer newer fetchedAt)
+  // 2. tweets (非破壊マージで古い方の欠損情報を保護しつつ新しい fetchedAt を優先)
   const tweetMap = new Map<string, TweetEntity>();
   for (const tw of local.tweets) {
     tweetMap.set(tw.id, tw);
   }
   for (const tw of remote.tweets) {
     const prev = tweetMap.get(tw.id);
-    if (!prev || tw.fetchedAt >= prev.fetchedAt) {
+    if (!prev) {
       tweetMap.set(tw.id, tw);
+    } else if ((tw.fetchedAt || 0) >= (prev.fetchedAt || 0)) {
+      tweetMap.set(tw.id, mergeTweetEntity(prev, tw));
+    } else {
+      tweetMap.set(tw.id, mergeTweetEntity(tw, prev));
     }
   }
 
@@ -699,6 +705,75 @@ async function syncVaultFilesBidirectional(
   return syncedCount;
 }
 
+async function syncThumbnailCacheBidirectional(
+  dir: FileSystemDirectoryHandle,
+  referencedThumbOwnerIds: Set<string>,
+): Promise<number> {
+  let syncedCount = 0;
+  const thumbsDir = await dir.getDirectoryHandle(THUMBNAILS_SUBDIR, {
+    create: true,
+  });
+
+  const remoteFiles = new Map<string, FileSystemFileHandle>();
+  const iterableDir = thumbsDir as PermissionCapableHandle;
+  if (typeof iterableDir.values === 'function') {
+    for await (const entry of iterableDir.values()) {
+      if (entry.kind === 'file') {
+        remoteFiles.set(entry.name, entry as FileSystemFileHandle);
+      }
+    }
+  }
+
+  const localThumbs = await db.thumbnailCache.toArray();
+  const localKeys = new Set<string>();
+
+  for (const rec of localThumbs) {
+    localKeys.add(rec.key);
+    if (!referencedThumbOwnerIds.has(rec.tweetId) || rec.blob.size === 0) {
+      continue;
+    }
+    const fileName = `${rec.key}.webp`;
+    if (remoteFiles.has(fileName)) continue;
+
+    const targetHandle = await thumbsDir.getFileHandle(fileName, {
+      create: true,
+    });
+    const writable = await targetHandle.createWritable();
+    try {
+      await writable.write(rec.blob);
+      syncedCount += 1;
+    } finally {
+      await writable.close();
+    }
+  }
+
+  for (const [fileName, remoteHandle] of remoteFiles.entries()) {
+    const match = fileName.match(/^(.+)_(\d+)\.webp$/i);
+    if (!match) continue;
+    const tweetId = match[1];
+    const mediaIndex = Number(match[2]);
+    if (!Number.isInteger(mediaIndex) || mediaIndex < 0) continue;
+    const key = `${tweetId}_${mediaIndex}`;
+    if (localKeys.has(key) || !referencedThumbOwnerIds.has(tweetId)) continue;
+
+    const remoteFile = await remoteHandle.getFile();
+    if (remoteFile.size > 0) {
+      await db.thumbnailCache.put({
+        key,
+        tweetId,
+        mediaIndex,
+        blob: remoteFile,
+        sizeBytes: remoteFile.size,
+        cachedAt: remoteFile.lastModified || Date.now(),
+      });
+      localKeys.add(key);
+      syncedCount += 1;
+    }
+  }
+
+  return syncedCount;
+}
+
 export async function syncWithSavedFolder(options: {
   includeVaultMedia: boolean;
   interactive: boolean;
@@ -875,6 +950,23 @@ export async function syncWithSavedFolder(options: {
         record.handle,
         merged.mediaVaultMeta,
       );
+    }
+
+    try {
+      const referencedThumbOwnerIds = new Set(
+        merged.accountBookmarks.map((b) => b.tweetId),
+      );
+      for (const tw of merged.tweets) {
+        if (referencedThumbOwnerIds.has(tw.id) && tw.quotedPost?.id) {
+          referencedThumbOwnerIds.add(tw.quotedPost.id);
+        }
+      }
+      await syncThumbnailCacheBidirectional(
+        record.handle,
+        referencedThumbOwnerIds,
+      );
+    } catch {
+      // ignore thumbnail sync failures so metadata/vault sync succeeds
     }
 
     if (merged.settings) {

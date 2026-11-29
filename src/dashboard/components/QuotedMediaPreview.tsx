@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { Play } from 'lucide-react';
+import { ImageOff, Play } from 'lucide-react';
 import { readVaultFile } from '../../db/opfsVault';
 import { useThumbnailUrl } from '../hooks/useThumbnailUrl';
 import type { MediaVaultMeta, QuotedPost } from '../../types';
@@ -27,8 +27,15 @@ export const QuotedMediaPreview = memo(function QuotedMediaPreview({
     quotedPost.id,
     firstMedia?.index ?? 0,
     firstMedia ? firstMedia.thumbnailUrl || firstMedia.url : '',
+    vaultMeta
+      ? {
+          vaultKey: vaultMeta.key,
+          mediaType: firstMedia?.type,
+        }
+      : undefined,
   );
   const [vaultUrl, setVaultUrl] = useState<string | null>(null);
+  const [imgError, setImgError] = useState(false);
   const vaultUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -67,6 +74,10 @@ export const QuotedMediaPreview = memo(function QuotedMediaPreview({
   const sizeClass = size === 'md' ? 'h-20 w-20 sm:h-24 sm:w-24' : 'h-16 w-16';
   const resolvedSrc = vaultUrl || thumbSrc;
 
+  useEffect(() => {
+    setImgError(false);
+  }, [resolvedSrc]);
+
   return (
     <div
       onClick={onClick}
@@ -76,13 +87,20 @@ export const QuotedMediaPreview = memo(function QuotedMediaPreview({
           : ''
       }`}
     >
-      <img
-        src={resolvedSrc}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        className="h-full w-full object-cover"
-      />
+      {!resolvedSrc || imgError ? (
+        <div className="flex h-full w-full items-center justify-center bg-[#141418] text-[#8E8E98]/70">
+          <ImageOff className="h-4 w-4" />
+        </div>
+      ) : (
+        <img
+          src={resolvedSrc}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setImgError(true)}
+          className="h-full w-full object-cover"
+        />
+      )}
       {isVideo && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25">
           <div className="flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white">

@@ -11,6 +11,7 @@ import {
   Check,
   ExternalLink,
   Folder as FolderIcon,
+  ImageOff,
   Link2,
   Pencil,
   Play,
@@ -19,6 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { getQuotedVaultMediaKey } from '../../background/mediaDownloader';
 import { updateBookmarkNote } from '../../db/dexie';
 import { useThumbnailUrl } from '../hooks/useThumbnailUrl';
 import {
@@ -164,12 +166,27 @@ const NotePostThumb = memo(function NotePostThumb({
     !primaryMedia && item.tweet.quotedPost
       ? item.tweet.quotedPost.id
       : item.tweet.id;
+  const vaultKey =
+    !primaryMedia && item.tweet.quotedPost
+      ? getQuotedVaultMediaKey(item.tweet.id, targetMedia?.index ?? 0)
+      : `${item.tweet.id}_${targetMedia?.index ?? 0}`;
 
   const { src } = useThumbnailUrl(
     thumbOwnerId,
     targetMedia?.index ?? 0,
     targetMedia?.thumbnailUrl || targetMedia?.url || '',
+    targetMedia
+      ? {
+          vaultKey,
+          mediaType: targetMedia.type,
+        }
+      : undefined,
   );
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
 
   if (!targetMedia) return null;
 
@@ -183,13 +200,20 @@ const NotePostThumb = memo(function NotePostThumb({
       aria-label="メディアを拡大表示"
       className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-[#26262C] bg-[#0A0A0C] transition hover:border-[#3B82F6]/70"
     >
-      <img
-        src={src}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        className="h-full w-full object-cover"
-      />
+      {!src || imgError ? (
+        <div className="flex h-full w-full items-center justify-center bg-[#141418] text-[#8E8E98]/70">
+          <ImageOff className="h-4 w-4" />
+        </div>
+      ) : (
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setImgError(true)}
+          className="h-full w-full object-cover"
+        />
+      )}
       {isVideo && (
         <span className="absolute right-1 bottom-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-white">
           <Play className="h-2.5 w-2.5 fill-current" />
@@ -409,24 +433,6 @@ const NoteCard = memo(function NoteCard({
         ) : (
           <div className="space-y-2 rounded-xl border border-[#26262C]/80 bg-[#0A0A0C]/70 p-3 text-xs leading-relaxed text-[#F4F4F6]">
             <div className="space-y-1">{renderSafeNoteBody(entry.note)}</div>
-
-            {entry.links.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 border-t border-[#26262C]/70 pt-2">
-                {entry.links.map((url) => (
-                  <a
-                    key={url}
-                    href={url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-[#3B82F6]/35 bg-[#3B82F6]/10 px-2 py-0.5 text-[11px] text-[#93C5FD] transition hover:bg-[#3B82F6]/20"
-                  >
-                    <Link2 className="h-3 w-3 shrink-0" />
-                    <span className="max-w-[260px] truncate">{url}</span>
-                    <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-75" />
-                  </a>
-                ))}
-              </div>
-            )}
           </div>
         )}
       </div>

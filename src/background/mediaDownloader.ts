@@ -4,6 +4,10 @@ import {
   getExtensionFromMedia,
   writeVaultFile,
 } from '../db/opfsVault';
+import {
+  cacheThumbnailForMedia,
+  cacheThumbnailFromBlob,
+} from '../db/thumbnailer';
 import type { MediaVaultMeta, TweetMediaItem } from '../types';
 
 export interface VaultIODeps {
@@ -81,6 +85,7 @@ export async function saveTweetMediaToVault(
     key: string;
     mediaIndex: number;
     opfsStem: string;
+    thumbOwnerId: string;
   }> = [];
 
   if (tweet) {
@@ -90,6 +95,7 @@ export async function saveTweetMediaToVault(
         key: `${tweet.id}_${media.index}`,
         mediaIndex: media.index,
         opfsStem: `${tweet.id}_${media.index}`,
+        thumbOwnerId: tweet.id,
       });
     }
     for (const media of tweet.quotedPost?.media ?? []) {
@@ -99,6 +105,7 @@ export async function saveTweetMediaToVault(
         key: qKey,
         mediaIndex: toQuotedVaultMediaIndex(media.index),
         opfsStem: qKey,
+        thumbOwnerId: tweet.quotedPost!.id,
       });
     }
   }
@@ -112,9 +119,12 @@ export async function saveTweetMediaToVault(
   let failedCount = 0;
 
   for (const target of targets) {
-    const { media, key, mediaIndex, opfsStem } = target;
+    const { media, key, mediaIndex, opfsStem, thumbOwnerId } = target;
     const existing = await database.mediaVaultMeta.get(key);
     if (existing) {
+      await cacheThumbnailForMedia(thumbOwnerId, media, database, fetchFn, {
+        vaultKey: key,
+      }).catch(() => false);
       skippedCount += 1;
       continue;
     }
@@ -158,6 +168,23 @@ export async function saveTweetMediaToVault(
         savedAt: Date.now(),
       };
       await database.mediaVaultMeta.put(meta);
+
+      if (media.type === 'photo') {
+        await cacheThumbnailFromBlob(
+          thumbOwnerId,
+          media.index,
+          blob,
+          database,
+        ).catch(() => false);
+      } else {
+        await cacheThumbnailForMedia(
+          thumbOwnerId,
+          media,
+          database,
+          fetchFn,
+        ).catch(() => false);
+      }
+
       savedCount += 1;
     } catch {
       failedCount += 1;

@@ -19,6 +19,7 @@ import {
   ExternalLink,
   EyeOff,
   Folder as FolderIcon,
+  ImageOff,
   Loader2,
   Lock,
   Maximize2,
@@ -31,6 +32,7 @@ import {
 } from 'lucide-react';
 import {
   fromQuotedVaultMediaIndex,
+  getQuotedVaultMediaKey,
   toQuotedVaultMediaIndex,
 } from '../../background/mediaDownloader';
 import { db, toggleBookmarkReviewed, updateBookmarkNote } from '../../db/dexie';
@@ -58,6 +60,7 @@ import {
 import { ColorWheelPicker } from './ColorWheelPicker';
 import { OrgSearchInput } from './OrgSearchInput';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
+import { useThumbnailUrl } from '../hooks/useThumbnailUrl';
 import { QuotedMediaPreview } from './QuotedMediaPreview';
 import {
   SHARED_ACCOUNT_ID,
@@ -223,7 +226,8 @@ type MediaLoadState =
   | { kind: 'vault'; url: string }
   | { kind: 'online'; url: string }
   | { kind: 'cache_fallback'; url: string }
-  | { kind: 'poster_fallback'; url: string };
+  | { kind: 'poster_fallback'; url: string }
+  | { kind: 'unavailable' };
 
 function useResolvedDetailMedia(
   tweet: TweetEntity,
@@ -260,6 +264,23 @@ function useResolvedDetailMedia(
         null)
       : null;
 
+  const thumbOwnerId =
+    isQuotedMedia && tweet.quotedPost ? tweet.quotedPost.id : tweet.id;
+  const vaultKeyForPoster = currentMedia
+    ? isQuotedMedia
+      ? getQuotedVaultMediaKey(tweet.id, currentMedia.index)
+      : `${tweet.id}_${currentMedia.index}`
+    : `${tweet.id}_0`;
+  const { src: resolvedPosterUrl } = useThumbnailUrl(
+    thumbOwnerId,
+    currentMedia?.index ?? 0,
+    currentMedia?.thumbnailUrl ?? '',
+    {
+      vaultKey: vaultKeyForPoster,
+      mediaType: currentMedia?.type,
+    },
+  );
+
   useEffect(() => {
     let cancelled = false;
     revokeActiveObjectUrl();
@@ -281,10 +302,15 @@ function useResolvedDetailMedia(
         }
       }
       if (!cancelled) {
-        setMediaLoadState({
-          kind: 'online',
-          url: currentMedia.url || currentMedia.thumbnailUrl,
-        });
+        const onlineUrl = currentMedia.url || currentMedia.thumbnailUrl;
+        if (onlineUrl) {
+          setMediaLoadState({
+            kind: 'online',
+            url: onlineUrl,
+          });
+        } else {
+          setMediaLoadState({ kind: 'unavailable' });
+        }
       }
     };
 
@@ -307,13 +333,15 @@ function useResolvedDetailMedia(
     if (!currentMedia) return;
     if (
       mediaLoadState.kind === 'cache_fallback' ||
-      mediaLoadState.kind === 'poster_fallback'
+      mediaLoadState.kind === 'unavailable'
     ) {
       return;
     }
+    if (mediaLoadState.kind === 'poster_fallback') {
+      setMediaLoadState({ kind: 'unavailable' });
+      return;
+    }
 
-    const thumbOwnerId =
-      isQuotedMedia && tweet.quotedPost ? tweet.quotedPost.id : tweet.id;
     const key = `${thumbOwnerId}_${currentMedia.index}`;
     const thumb = await db.thumbnailCache.get(key);
     if (thumb?.blob) {
@@ -333,7 +361,10 @@ function useResolvedDetailMedia(
         kind: 'poster_fallback',
         url: currentMedia.thumbnailUrl,
       });
+      return;
     }
+
+    setMediaLoadState({ kind: 'unavailable' });
   };
 
   return {
@@ -342,6 +373,7 @@ function useResolvedDetailMedia(
     displayIndex,
     isQuotedMedia,
     mediaLoadState,
+    resolvedPosterUrl,
     handleOnlineMediaError,
   };
 }
@@ -359,8 +391,12 @@ const DetailMediaViewer = memo(function DetailMediaViewer({
   onChangeMediaIndex: (idx: number) => void;
   onOpenLightbox: () => void;
 }) {
-  const { currentMedia, mediaLoadState, handleOnlineMediaError } =
-    useResolvedDetailMedia(tweet, mediaIndex, tweetVaultMetas);
+  const {
+    currentMedia,
+    mediaLoadState,
+    resolvedPosterUrl,
+    handleOnlineMediaError,
+  } = useResolvedDetailMedia(tweet, mediaIndex, tweetVaultMetas);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -388,6 +424,13 @@ const DetailMediaViewer = memo(function DetailMediaViewer({
         <div className="flex items-center gap-2 py-16 text-xs text-[#8E8E98]">
           <Loader2 className="h-4 w-4 animate-spin text-[#3B82F6]" />
           読み込み中...
+        </div>
+      ) : mediaLoadState.kind === 'unavailable' ? (
+        <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center text-xs text-[#8E8E98]">
+          <ImageOff className="h-6 w-6 text-[#8E8E98]/70" />
+          <span>
+            元メディアは削除またはアカウント凍結により表示できません（未Vault・未キャッシュ）
+          </span>
         </div>
       ) : isPhotoLike ? (
         <div
@@ -427,7 +470,7 @@ const DetailMediaViewer = memo(function DetailMediaViewer({
             ref={videoRef}
             key={mediaLoadState.url}
             src={mediaLoadState.url}
-            poster={currentMedia.thumbnailUrl}
+            poster={resolvedPosterUrl || currentMedia.thumbnailUrl}
             controls
             playsInline
             autoPlay={currentMedia.type === 'animated_gif'}
@@ -502,12 +545,16 @@ const DetailMediaViewer = memo(function DetailMediaViewer({
 });
 
 const LightboxThumbButton = memo(function LightboxThumbButton({
+  tweetId,
+  vaultKey,
   media,
   vaultMeta,
   active,
   index,
   onSelect,
 }: {
+  tweetId: string;
+  vaultKey: string;
   media: TweetEntity['media'][number];
   vaultMeta?: MediaVaultMeta;
   active: boolean;
@@ -515,19 +562,25 @@ const LightboxThumbButton = memo(function LightboxThumbButton({
   onSelect: () => void;
 }) {
   const fallbackSrc = media.thumbnailUrl ?? media.url;
-  const [src, setSrc] = useState<string>(fallbackSrc);
+  const { src: thumbSrc } = useThumbnailUrl(tweetId, media.index, fallbackSrc, {
+    vaultKey,
+    mediaType: media.type,
+  });
+  const [vaultUrl, setVaultUrl] = useState<string | null>(null);
+  const [imgError, setImgError] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
 
-    setSrc(fallbackSrc);
+    setVaultUrl(null);
+    setImgError(false);
 
     if (media.type === 'photo' && vaultMeta?.opfsPath) {
       void readVaultFile(vaultMeta.opfsPath).then((file) => {
         if (cancelled || !file) return;
         objectUrl = URL.createObjectURL(file);
-        setSrc(objectUrl);
+        setVaultUrl(objectUrl);
       });
     }
 
@@ -538,6 +591,12 @@ const LightboxThumbButton = memo(function LightboxThumbButton({
       }
     };
   }, [fallbackSrc, media.type, vaultMeta?.opfsPath]);
+
+  const resolvedSrc = vaultUrl || thumbSrc;
+
+  useEffect(() => {
+    setImgError(false);
+  }, [resolvedSrc]);
 
   return (
     <button
@@ -554,12 +613,19 @@ const LightboxThumbButton = memo(function LightboxThumbButton({
           : 'border-white/20 opacity-60 hover:border-white/50 hover:opacity-100'
       }`}
     >
-      <img
-        src={src}
-        alt=""
-        className="h-full w-full object-cover select-none"
-        draggable={false}
-      />
+      {!resolvedSrc || imgError ? (
+        <div className="flex h-full w-full items-center justify-center bg-[#141418] text-[#8E8E98]/70">
+          <ImageOff className="h-4 w-4" />
+        </div>
+      ) : (
+        <img
+          src={resolvedSrc}
+          alt=""
+          onError={() => setImgError(true)}
+          className="h-full w-full object-cover select-none"
+          draggable={false}
+        />
+      )}
       {media.type !== 'photo' && (
         <span className="absolute right-0.5 bottom-0.5 rounded bg-black/75 px-1 py-0.5 text-[8px] font-semibold text-white">
           {media.type === 'animated_gif' ? 'GIF' : '動画'}
@@ -590,6 +656,7 @@ const DetailLightbox = memo(function DetailLightbox({
     displayIndex,
     isQuotedMedia,
     mediaLoadState,
+    resolvedPosterUrl,
     handleOnlineMediaError,
   } = useResolvedDetailMedia(tweet, mediaIndex, tweetVaultMetas);
 
@@ -597,6 +664,8 @@ const DetailLightbox = memo(function DetailLightbox({
 
   const toTargetIndex = (nextDisplayIdx: number) =>
     isQuotedMedia ? toQuotedVaultMediaIndex(nextDisplayIdx) : nextDisplayIdx;
+  const thumbOwnerId =
+    isQuotedMedia && tweet.quotedPost ? tweet.quotedPost.id : tweet.id;
   const hasThumbnailStrip = showThumbnails && mediaList.length > 1;
   const mediaMaxHeightClass = hasThumbnailStrip
     ? 'max-h-[calc(92vh-5.5rem)]'
@@ -640,6 +709,13 @@ const DetailLightbox = memo(function DetailLightbox({
             <Loader2 className="h-5 w-5 animate-spin text-[#3B82F6]" />
             読み込み中...
           </div>
+        ) : mediaLoadState.kind === 'unavailable' ? (
+          <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#141418] px-8 py-12 text-center text-sm text-[#8E8E98]">
+            <ImageOff className="h-7 w-7 text-[#8E8E98]/70" />
+            <span>
+              元メディアは削除またはアカウント凍結により表示できません（未Vault・未キャッシュ）
+            </span>
+          </div>
         ) : currentMedia.type === 'photo' ||
           mediaLoadState.kind === 'cache_fallback' ||
           mediaLoadState.kind === 'poster_fallback' ? (
@@ -657,7 +733,7 @@ const DetailLightbox = memo(function DetailLightbox({
           <video
             key={mediaLoadState.url}
             src={mediaLoadState.url}
-            poster={currentMedia.thumbnailUrl}
+            poster={resolvedPosterUrl || currentMedia.thumbnailUrl}
             controls
             playsInline
             autoPlay
@@ -675,12 +751,17 @@ const DetailLightbox = memo(function DetailLightbox({
         >
           {mediaList.map((media, idx) => {
             const targetIdx = toTargetIndex(idx);
+            const vaultKey = isQuotedMedia
+              ? getQuotedVaultMediaKey(tweet.id, media.index)
+              : `${tweet.id}_${media.index}`;
             const vaultMeta = tweetVaultMetas.find(
               (m) => m.mediaIndex === targetIdx,
             );
             return (
               <LightboxThumbButton
                 key={`${media.url}-${idx}`}
+                tweetId={thumbOwnerId}
+                vaultKey={vaultKey}
                 media={media}
                 vaultMeta={vaultMeta}
                 active={idx === displayIndex}
@@ -778,6 +859,11 @@ export const DetailModal = memo(function DetailModal({
   const [newFolderColor, setNewFolderColor] = useState<string>(PRESET_COLORS[0]);
   const [tagInput, setTagInput] = useState('');
   const [newTagColor, setNewTagColor] = useState<string>(PRESET_COLORS[1]);
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [item?.tweet.author.avatarUrl]);
 
   const noteComposingRef = useRef(false);
   const noteFocusedRef = useRef(false);
@@ -1399,10 +1485,11 @@ export const DetailModal = memo(function DetailModal({
                     rel="noopener noreferrer"
                     className="shrink-0 transition hover:opacity-85"
                   >
-                    {item.tweet.author.avatarUrl ? (
+                    {item.tweet.author.avatarUrl && !avatarError ? (
                       <img
                         src={item.tweet.author.avatarUrl}
                         alt={item.tweet.author.handle}
+                        onError={() => setAvatarError(true)}
                         className="h-10 w-10 rounded-full border border-[#26262C] object-cover"
                       />
                     ) : (
@@ -1417,10 +1504,11 @@ export const DetailModal = memo(function DetailModal({
                       </div>
                     )}
                   </a>
-                ) : item.tweet.author.avatarUrl ? (
+                ) : item.tweet.author.avatarUrl && !avatarError ? (
                   <img
                     src={item.tweet.author.avatarUrl}
                     alt={item.tweet.author.handle}
+                    onError={() => setAvatarError(true)}
                     className="h-10 w-10 rounded-full border border-[#26262C] object-cover"
                   />
                 ) : (

@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { db, type MarkVaultDB } from '../../db/dexie';
+import { db, mergeTweetEntity, type MarkVaultDB } from '../../db/dexie';
 import {
   mergeAccountBookmarkPair,
   mergeFolderPair,
@@ -500,7 +500,19 @@ export async function restoreFullBackupZip(
       }
 
       if (accounts.length > 0) await database.accounts.bulkPut(accounts);
-      if (tweets.length > 0) await database.tweets.bulkPut(tweets);
+      if (tweets.length > 0) {
+        const existingTweets = await database.tweets.bulkGet(
+          tweets.map((t) => t.id),
+        );
+        const mergedTweets = tweets.map((incoming, idx) => {
+          const prev = existingTweets[idx];
+          if (!prev) return incoming;
+          return (incoming.fetchedAt || 0) >= (prev.fetchedAt || 0)
+            ? mergeTweetEntity(prev, incoming)
+            : mergeTweetEntity(incoming, prev);
+        });
+        await database.tweets.bulkPut(mergedTweets);
+      }
       if (folders.length > 0) {
         const existingFolders = await database.folders.bulkGet(
           folders.map((f) => f.id),

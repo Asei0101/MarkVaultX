@@ -175,7 +175,7 @@ chrome.runtime.onMessage.addListener(
           await setLastActiveAccountId(canonicalAccount.id);
 
           // 同期レスポンスをブロックせず、バックグラウンドでサムネイルWebPキャッシュを開始
-          enqueueThumbnailCaching(message.tweets, 1);
+          enqueueThumbnailCaching(message.tweets, 3);
 
           const response: SyncBookmarksResponse = {
             ok: true,
@@ -201,7 +201,7 @@ chrome.runtime.onMessage.addListener(
           const tweets = (await db.tweets.bulkGet(message.tweetIds)).filter(
             (t): t is NonNullable<typeof t> => Boolean(t),
           );
-          enqueueThumbnailCaching(tweets, 1);
+          enqueueThumbnailCaching(tweets, 3);
           sendResponse({ ok: true, queuedCount: tweets.length });
         } catch (err) {
           sendResponse({
@@ -341,7 +341,7 @@ chrome.runtime.onMessage.addListener(
               tweets: [targetTweet],
               syncedAt: Date.now(),
             });
-            enqueueThumbnailCaching([targetTweet], 1);
+            enqueueThumbnailCaching([targetTweet], 3);
           }
           await setLastActiveAccountId(canonicalAccount.id);
           const state = await buildQuickOrganizeState(

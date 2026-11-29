@@ -1,4 +1,4 @@
-import { db, type MarkVaultDB } from '../../db/dexie';
+import { db, mergeTweetEntity, type MarkVaultDB } from '../../db/dexie';
 import {
   mergeAccountBookmarkPair,
   mergeFolderPair,
@@ -404,7 +404,9 @@ export async function executeJsonImport(params: {
         const mergedTweets = payload.tweets.map((incoming, idx) => {
           const prev = existing[idx];
           if (!prev) return incoming;
-          return incoming.fetchedAt >= prev.fetchedAt ? incoming : prev;
+          return (incoming.fetchedAt || 0) >= (prev.fetchedAt || 0)
+            ? mergeTweetEntity(prev, incoming)
+            : mergeTweetEntity(incoming, prev);
         });
         await database.tweets.bulkPut(mergedTweets);
       }

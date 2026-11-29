@@ -4,6 +4,7 @@ import {
   MarkVaultDB,
   resolveCanonicalAccount,
   updateBookmarkNote,
+  upsertAccountInfo,
   upsertSyncedBookmarks,
 } from '../dexie';
 import type { Account, TweetEntity } from '../../types';
@@ -324,5 +325,261 @@ describe('dexieSync', () => {
 
     const missing = await updateBookmarkNote(acc.id, 'non_existent', 'x', testDb);
     expect(missing).toBe(0);
+  });
+
+  it('keeps deleted or suspended bookmarks in their original order when re-syncing without them', async () => {
+    const acc: Account = {
+      id: 'accOrder',
+      handle: 'order_user',
+      name: 'Order User',
+      avatarUrl: '',
+      lastSyncedAt: 1000,
+    };
+
+    const t1 = makeTweet('2118641103071273500', 'Post 1 (newest)');
+    const t2 = makeTweet('2118641103071273400', 'Post 2 (will be deleted)');
+    const t3 = makeTweet('2118641103071273300', 'Post 3');
+    const t4 = makeTweet('2118641103071273200', 'Post 4 (page 2, will be deleted)');
+    const t5 = makeTweet('2118641103071273100', 'Post 5 (page 2)');
+
+    // 初回同期: 1ページ目 (t1, t2, t3) と 2ページ目 (t4, t5)
+    await upsertSyncedBookmarks(
+      {
+        account: acc,
+        tweets: [t1, t2, t3],
+        isPaginated: false,
+        syncedAt: Date.UTC(2026, 10, 20, 10, 0),
+      },
+      testDb,
+    );
+    await upsertSyncedBookmarks(
+      {
+        account: acc,
+        tweets: [t4, t5],
+        isPaginated: true,
+        anchorTweetId: t3.id,
+        syncedAt: Date.UTC(2026, 10, 20, 10, 1),
+      },
+      testDb,
+    );
+
+    const beforeBms = await testDb.accountBookmarks.bulkGet([
+      [acc.id, t1.id],
+      [acc.id, t2.id],
+      [acc.id, t3.id],
+      [acc.id, t4.id],
+      [acc.id, t5.id],
+    ]);
+    const origAt = beforeBms.map((b) => b!.bookmarkedAt);
+    expect(origAt[0]).toBeGreaterThan(origAt[1]);
+    expect(origAt[1]).toBeGreaterThan(origAt[2]);
+    expect(origAt[2]).toBeGreaterThan(origAt[3]);
+    expect(origAt[3]).toBeGreaterThan(origAt[4]);
+
+    // t2, t4 がX側で削除・凍結され、新着 t0 が追加された状態で再同期
+    const t0 = makeTweet('2118641103071273600', 'Post 0 (brand new)');
+    await upsertSyncedBookmarks(
+      {
+        account: acc,
+        tweets: [t0, t1, t3],
+        isPaginated: false,
+        syncedAt: Date.UTC(2026, 10, 25, 12, 0),
+      },
+      testDb,
+    );
+    await upsertSyncedBookmarks(
+      {
+        account: acc,
+        tweets: [t5],
+        isPaginated: true,
+        anchorTweetId: t3.id,
+        syncedAt: Date.UTC(2026, 10, 25, 12, 1),
+      },
+      testDb,
+    );
+
+    const afterBms = await testDb.accountBookmarks.bulkGet([
+      [acc.id, t0.id],
+      [acc.id, t1.id],
+      [acc.id, t2.id],
+      [acc.id, t3.id],
+      [acc.id, t4.id],
+      [acc.id, t5.id],
+    ]);
+
+    expect(afterBms[1]!.bookmarkedAt).toBe(origAt[0]);
+    expect(afterBms[2]!.bookmarkedAt).toBe(origAt[1]);
+    expect(afterBms[3]!.bookmarkedAt).toBe(origAt[2]);
+    expect(afterBms[4]!.bookmarkedAt).toBe(origAt[3]);
+    expect(afterBms[5]!.bookmarkedAt).toBe(origAt[4]);
+    expect(afterBms[0]!.bookmarkedAt).toBeGreaterThan(afterBms[1]!.bookmarkedAt);
+  });
+
+  it('preserves existing quotedPost, media, text, and avatarUrl on partial/degraded re-sync', async () => {
+    const acc: Account = {
+      id: 'accMerge',
+      handle: 'merge_user',
+      name: 'Merge User',
+      avatarUrl: '',
+      lastSyncedAt: 1000,
+    };
+
+    const richTweet: TweetEntity = {
+      id: '2118641103071273777',
+      url: 'https://x.com/artist/status/2118641103071273777',
+      author: {
+        id: '999',
+        name: 'Artist',
+        handle: 'artist',
+        avatarUrl: 'https://pbs.twimg.com/profile_images/artist.jpg',
+      },
+      text: '元の本文テキスト',
+      media: [
+        {
+          index: 0,
+          type: 'video',
+          url: 'https://video.twimg.com/high.mp4',
+          thumbnailUrl: 'https://pbs.twimg.com/media/poster.jpg',
+          durationMs: 12000,
+        },
+      ],
+      quotedPost: {
+        id: '2118641103071273001',
+        authorName: 'Quoted Author',
+        authorHandle: 'quoted_author',
+        text: '引用元テキスト（後で削除される）',
+        url: 'https://x.com/quoted_author/status/2118641103071273001',
+        media: [
+          {
+            index: 0,
+            type: 'photo',
+            url: 'https://pbs.twimg.com/media/q.jpg?name=orig',
+            thumbnailUrl: 'https://pbs.twimg.com/media/q.jpg',
+          },
+        ],
+      },
+      hasMedia: true,
+      hasThread: true,
+      createdAt: 1700000000000,
+      fetchedAt: 1700000000000,
+    };
+
+    await upsertSyncedBookmarks(
+      { account: acc, tweets: [richTweet], syncedAt: 1000 },
+      testDb,
+    );
+
+    // 引用元が削除されて quotedPost が欠落し、DOMフォールバック相当の簡易データが来た場合
+    const degradedTweet: TweetEntity = {
+      id: richTweet.id,
+      url: `https://x.com/i/web/status/${richTweet.id}`,
+      author: {
+        id: 'handle:artist',
+        name: 'X Post',
+        handle: 'unknown',
+        avatarUrl: '',
+      },
+      text: '',
+      media: [
+        {
+          index: 0,
+          type: 'video',
+          url: 'https://pbs.twimg.com/media/poster.jpg',
+          thumbnailUrl: 'https://pbs.twimg.com/media/poster.jpg',
+        },
+      ],
+      quotedPost: undefined,
+      hasMedia: true,
+      hasThread: false,
+      createdAt: 1700000000000,
+      fetchedAt: 5000,
+    };
+
+    await upsertSyncedBookmarks(
+      { account: acc, tweets: [degradedTweet], syncedAt: 5000 },
+      testDb,
+    );
+
+    const saved = await testDb.tweets.get(richTweet.id);
+    expect(saved?.quotedPost?.id).toBe('2118641103071273001');
+    expect(saved?.quotedPost?.text).toBe('引用元テキスト（後で削除される）');
+    expect(saved?.text).toBe('元の本文テキスト');
+    expect(saved?.author.id).toBe('999');
+    expect(saved?.author.handle).toBe('artist');
+    expect(saved?.author.avatarUrl).toBe(
+      'https://pbs.twimg.com/profile_images/artist.jpg',
+    );
+    expect(saved?.media[0].url).toBe('https://video.twimg.com/high.mp4');
+    expect(saved?.hasThread).toBe(true);
+  });
+
+  it('migrates handle:* placeholder account data into canonical numeric account', async () => {
+    const placeholderAcc: Account = {
+      id: 'handle:sak_user',
+      handle: 'sak_user',
+      name: 'sak_user',
+      avatarUrl: '',
+      lastSyncedAt: 1000,
+    };
+    const t1 = makeTweet('2118641103071273801', 'Saved under placeholder');
+    const t2 = makeTweet('2118641103071273802', 'Shared tweet');
+
+    await upsertSyncedBookmarks(
+      { account: placeholderAcc, tweets: [t1, t2], syncedAt: 1000 },
+      testDb,
+    );
+    await testDb.accountBookmarks.update([placeholderAcc.id, t1.id], {
+      folderIds: ['f-placeholder'],
+      tagIds: ['tag-placeholder'],
+      note: '仮アカウント時のメモ',
+      isReviewed: true,
+      updatedAt: 2000,
+    });
+    await testDb.folders.add({
+      id: 'f-placeholder',
+      accountId: placeholderAcc.id,
+      name: 'MyFolder',
+      color: '#3B82F6',
+      autoVaultMedia: false,
+      autoSendToComiket: false,
+      order: 0,
+      createdAt: 1000,
+    });
+    await testDb.tags.add({
+      id: 'tag-placeholder',
+      accountId: placeholderAcc.id,
+      name: 'MyTag',
+      color: '#10B981',
+      order: 0,
+      createdAt: 1000,
+    });
+
+    const canonicalAcc: Account = {
+      id: '1234567890',
+      handle: 'sak_user',
+      name: 'Sak Real',
+      avatarUrl: 'https://example.com/av.png',
+      lastSyncedAt: 5000,
+    };
+    await upsertAccountInfo(canonicalAcc, testDb);
+
+    expect(await testDb.accounts.get(placeholderAcc.id)).toBeUndefined();
+    expect((await testDb.accounts.get(canonicalAcc.id))?.name).toBe('Sak Real');
+
+    const migratedBm1 = await testDb.accountBookmarks.get([
+      canonicalAcc.id,
+      t1.id,
+    ]);
+    expect(migratedBm1?.folderIds).toEqual(['f-placeholder']);
+    expect(migratedBm1?.tagIds).toEqual(['tag-placeholder']);
+    expect(migratedBm1?.note).toBe('仮アカウント時のメモ');
+    expect(migratedBm1?.isReviewed).toBe(true);
+
+    expect(
+      (await testDb.folders.get('f-placeholder'))?.accountId,
+    ).toBe(canonicalAcc.id);
+    expect(
+      (await testDb.tags.get('tag-placeholder'))?.accountId,
+    ).toBe(canonicalAcc.id);
   });
 });

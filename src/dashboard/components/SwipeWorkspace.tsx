@@ -21,6 +21,7 @@ import {
   type PanInfo,
 } from 'framer-motion';
 import {
+  AlertTriangle,
   Archive,
   ArrowDown,
   ArrowLeft,
@@ -34,6 +35,7 @@ import {
   ExternalLink,
   EyeOff,
   Folder as FolderIcon,
+  ImageOff,
   Lock,
   Plus,
   RotateCcw,
@@ -153,11 +155,15 @@ const SwipeMediaPreview = memo(function SwipeMediaPreview({
 }) {
   const [mediaIdx, setMediaIdx] = useState(0);
   const [videoSrc, setVideoSrc] = useState<string | null>(null);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
   const videoObjUrlRef = useRef<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     setMediaIdx(0);
+    setVideoFailed(false);
+    setImgFailed(false);
   }, [item.tweet.id]);
 
   const mediaList = item.tweet.media;
@@ -171,7 +177,21 @@ const SwipeMediaPreview = memo(function SwipeMediaPreview({
     item.tweet.id,
     currentMedia ? currentMedia.index : 0,
     currentMedia ? currentMedia.thumbnailUrl || currentMedia.url : '',
+    currentMedia
+      ? {
+          vaultKey: `${item.tweet.id}_${currentMedia.index}`,
+          mediaType: currentMedia.type,
+        }
+      : undefined,
   );
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [item.tweet.id, mediaIdx, posterSrc]);
+
+  useEffect(() => {
+    setVideoFailed(false);
+  }, [item.tweet.id, mediaIdx, videoSrc]);
 
   useEffect(() => {
     let cancelled = false;
@@ -220,9 +240,12 @@ const SwipeMediaPreview = memo(function SwipeMediaPreview({
 
   if (!currentMedia) return null;
 
+  const showVideoPlayer = isVideo && !videoFailed;
+  const showImagePlaceholder = !posterSrc || imgFailed;
+
   return (
     <div className="relative overflow-hidden rounded-xl border border-[#26262C] bg-[#0A0A0C] select-none">
-      {isVideo ? (
+      {showVideoPlayer ? (
         <div onPointerDown={(e) => e.stopPropagation()}>
           <video
             ref={videoRef}
@@ -233,18 +256,33 @@ const SwipeMediaPreview = memo(function SwipeMediaPreview({
             playsInline
             autoPlay={currentMedia.type === 'animated_gif'}
             loop={currentMedia.type === 'animated_gif'}
+            onError={() => setVideoFailed(true)}
             className="max-h-[54vh] w-full bg-black object-contain"
           />
         </div>
+      ) : showImagePlaceholder ? (
+        <div className="flex min-h-[200px] flex-col items-center justify-center gap-2 bg-[#141418] px-4 py-12 text-center text-xs text-[#8E8E98]">
+          <ImageOff className="h-6 w-6 text-[#8E8E98]/70" />
+          <span>元メディア削除済（未キャッシュ）</span>
+        </div>
       ) : (
-        <img
-          src={posterSrc}
-          alt=""
-          draggable={false}
-          onDragStart={(e) => e.preventDefault()}
-          className="max-h-[54vh] w-full object-contain select-none"
-          decoding="async"
-        />
+        <div className="relative">
+          <img
+            src={posterSrc}
+            alt=""
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
+            onError={() => setImgFailed(true)}
+            className="max-h-[54vh] w-full object-contain select-none"
+            decoding="async"
+          />
+          {isVideo && videoFailed && (
+            <div className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-black/85 px-2.5 py-1 text-[11px] text-amber-300">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              元メディア削除済（キャッシュ表示）
+            </div>
+          )}
+        </div>
       )}
 
       {mediaList.length > 1 && (
@@ -638,6 +676,11 @@ export function SwipeWorkspace({
   const currentItem = currentTweetId
     ? itemByTweetId.get(currentTweetId) ?? null
     : null;
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [currentItem?.tweet.author.avatarUrl]);
 
   // 現在カーソル位置のカードが非表示・アーカイブ等で一覧から消えていた場合は次の有効カードへ自動スキップ
   useEffect(() => {
@@ -1934,11 +1977,12 @@ export function SwipeWorkspace({
                         onClick={(e) => e.stopPropagation()}
                         className="shrink-0"
                       >
-                        {currentItem.tweet.author.avatarUrl ? (
+                        {currentItem.tweet.author.avatarUrl && !avatarError ? (
                           <img
                             src={currentItem.tweet.author.avatarUrl}
                             alt={currentItem.tweet.author.handle}
                             draggable={false}
+                            onError={() => setAvatarError(true)}
                             className="h-10 w-10 rounded-full border border-[#26262C] object-cover"
                           />
                         ) : (

@@ -5,7 +5,7 @@ export default defineManifest({
   name: "MarkVault X",
   description:
     "Local-first X (Twitter) bookmark organizer, archiver, and media vault.",
-  version: "1.0.0",
+  version: "1.0.1",
   permissions: ["storage", "unlimitedStorage", "downloads", "tabs"],
   host_permissions: [
     "https://x.com/*",

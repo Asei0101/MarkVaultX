@@ -6,6 +6,7 @@ import {
   isPaginatedBookmarksUrl,
   isViewerGraphQLUrl,
   parseBookmarksEntries,
+  toOriginalImageUrl,
   type ParsedBookmarkEntry,
 } from './graphqlParser';
 import {
@@ -375,6 +376,15 @@ function extractDomTweetFallback(tweetId: string): TweetEntity {
     }
   }
 
+  if (
+    !matchedArticle &&
+    articles.length > 0 &&
+    new RegExp(`/status/${tweetId}(?:[/?#]|$)`).test(location.pathname)
+  ) {
+    matchedArticle = articles[0];
+    matchedHref = location.pathname;
+  }
+
   let handle = '';
   let name = '';
   let avatarUrl = '';
@@ -432,14 +442,29 @@ function extractDomTweetFallback(tweetId: string): TweetEntity {
         '[data-testid="tweetPhoto"] img',
       ),
     );
-    photoImgs.forEach((img, index) => {
+    photoImgs.forEach((img) => {
       const src = img.src || '';
       if (!src) return;
       media.push({
-        index,
+        index: media.length,
         type: 'photo',
-        url: src,
+        url: toOriginalImageUrl(src),
         thumbnailUrl: src,
+      });
+    });
+
+    const videoEls = Array.from(
+      matchedArticle.querySelectorAll<HTMLVideoElement>('video[poster]'),
+    );
+    videoEls.forEach((video) => {
+      const poster = video.poster || '';
+      if (!poster) return;
+      if (media.some((m) => m.thumbnailUrl === poster)) return;
+      media.push({
+        index: media.length,
+        type: 'video',
+        url: poster,
+        thumbnailUrl: poster,
       });
     });
   }

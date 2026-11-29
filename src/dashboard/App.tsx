@@ -32,6 +32,7 @@ import {
 } from '../background/mediaDownloader';
 import { db } from '../db/dexie';
 import { syncWithSavedFolder } from '../db/folderSync';
+import { backfillMissingThumbnails } from '../db/thumbnailer';
 import {
   addFoldersToBookmarks,
   addTagsToBookmarks,
@@ -73,6 +74,10 @@ import { SettingsModal } from './components/SettingsModal';
 import { SwipeWorkspace } from './components/SwipeWorkspace';
 import { Tooltip } from './components/Tooltip';
 import { TutorialOverlay } from './components/TutorialOverlay';
+import {
+  clearThumbnailMissingCache,
+  notifyThumbnailCached,
+} from './hooks/useThumbnailUrl';
 import { useDashboardStore } from './store/useDashboardStore';
 import {
   evaluateSmartFolderCount,
@@ -330,6 +335,7 @@ export function App() {
             lastAutoSyncAtRef.current = Date.now();
             if (res.ok) {
               skipNextAutoSyncRef.current = true;
+              clearThumbnailMissingCache();
               void getAppSettings().then(setSettings);
             }
           })
@@ -551,6 +557,23 @@ export function App() {
   const tags = useLiveQuery(() => db.tags.toArray(), [], []);
   const smartFolders = useLiveQuery(() => db.smartFolders.toArray(), [], []);
   const thumbnailCount = useLiveQuery(() => db.thumbnailCache.count(), [], 0);
+
+  // 未キャッシュのサムネイルをダッシュボード表示中にバックグラウンド補完する
+  useEffect(() => {
+    if (tweets.length === 0) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void backfillMissingThumbnails(tweets, {
+        concurrency: 2,
+        signal: controller.signal,
+        onCached: notifyThumbnailCached,
+      }).catch(() => {});
+    }, 1500);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [tweets]);
 
   const accountMap = useMemo(
     () => new Map(accounts.map((a) => [a.id, a])),
@@ -978,6 +1001,7 @@ export function App() {
       lastAutoSyncAtRef.current = Date.now();
       if (res.ok) {
         skipNextAutoSyncRef.current = true;
+        clearThumbnailMissingCache();
         const updated = await getAppSettings();
         setSettings(updated);
       }
@@ -1108,6 +1132,7 @@ export function App() {
       lastAutoSyncAtRef.current = Date.now();
       if (res.ok) {
         skipNextAutoSyncRef.current = true;
+        clearThumbnailMissingCache();
         const updated = await getAppSettings();
         setSettings(updated);
         showToast(

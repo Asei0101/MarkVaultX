@@ -9,6 +9,7 @@ import {
   ExternalLink,
   EyeOff,
   Folder as FolderIcon,
+  ImageOff,
   Loader2,
   Lock,
   Maximize2,
@@ -125,16 +126,70 @@ const CardMediaTile = memo(function CardMediaTile({
     tweetId,
     media.index,
     media.thumbnailUrl || media.url,
+    {
+      vaultKey: `${tweetId}_${media.index}`,
+      mediaType: media.type,
+    },
   );
   const isVideo = media.type === 'video' || media.type === 'animated_gif';
   const duration = formatDuration(media.durationMs);
   const [videoSrc, setVideoSrc] = useState<string | null>(null);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [imgError, setImgError] = useState(false);
+  const [fallbackVaultUrl, setFallbackVaultUrl] = useState<string | null>(null);
   const [actuallyMuted, setActuallyMuted] = useState(
     !soundEnabled || media.type === 'animated_gif',
   );
   const objectUrlRef = useRef<string | null>(null);
+  const fallbackObjectUrlRef = useRef<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    setImgError(false);
+    setFallbackVaultUrl(null);
+    if (fallbackObjectUrlRef.current) {
+      URL.revokeObjectURL(fallbackObjectUrlRef.current);
+      fallbackObjectUrlRef.current = null;
+    }
+    return () => {
+      if (fallbackObjectUrlRef.current) {
+        URL.revokeObjectURL(fallbackObjectUrlRef.current);
+        fallbackObjectUrlRef.current = null;
+      }
+    };
+  }, [tweetId, media.index, src]);
+
+  const handleImgError = async () => {
+    if (fallbackVaultUrl) {
+      setImgError(true);
+      return;
+    }
+    try {
+      const key = `${tweetId}_${media.index}`;
+      const thumb = await db.thumbnailCache.get(key);
+      if (thumb?.blob) {
+        const objUrl = URL.createObjectURL(thumb.blob);
+        fallbackObjectUrlRef.current = objUrl;
+        setFallbackVaultUrl(objUrl);
+        return;
+      }
+      if (media.type === 'photo') {
+        const meta = await db.mediaVaultMeta.get(key);
+        if (meta) {
+          const file = await readVaultFile(meta.opfsPath);
+          if (file && file.size > 0) {
+            const objUrl = URL.createObjectURL(file);
+            fallbackObjectUrlRef.current = objUrl;
+            setFallbackVaultUrl(objUrl);
+            return;
+          }
+        }
+      }
+    } catch {
+      // ignore fallback read failure
+    }
+    setImgError(true);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -199,6 +254,8 @@ const CardMediaTile = memo(function CardMediaTile({
   const playingPreview = Boolean(
     isVideo && isPreviewActive && videoSrc && !videoFailed,
   );
+  const resolvedImgSrc = fallbackVaultUrl || src;
+  const showImagePlaceholder = !resolvedImgSrc || imgError;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -246,19 +303,33 @@ const CardMediaTile = memo(function CardMediaTile({
           ref={videoRef}
           key={videoSrc}
           src={videoSrc!}
-          poster={src}
+          poster={resolvedImgSrc}
           muted={!soundEnabled || media.type === 'animated_gif'}
           loop
           playsInline
           onError={() => setVideoFailed(true)}
           className={mediaClassName}
         />
+      ) : showImagePlaceholder ? (
+        <div
+          className={`flex flex-col items-center justify-center gap-1.5 bg-[#141418] px-3 py-10 text-center text-xs text-[#8E8E98] ${
+            isSquareGallery
+              ? 'h-full w-full'
+              : layoutMode === 'grid'
+                ? 'h-full w-full'
+                : 'min-h-[160px] w-full'
+          }`}
+        >
+          <ImageOff className="h-5 w-5 text-[#8E8E98]/70" />
+          <span>元メディア削除済（未キャッシュ）</span>
+        </div>
       ) : (
         <img
-          src={src}
+          src={resolvedImgSrc}
           alt=""
           loading="lazy"
           decoding="async"
+          onError={() => void handleImgError()}
           className={mediaClassName}
         />
       )}
@@ -332,6 +403,7 @@ export const BookmarkCard = memo(function BookmarkCard({
   const [mediaIndex, setMediaIndex] = useState(0);
   const [previewActive, setPreviewActive] = useState(false);
   const [textExpanded, setTextExpanded] = useState(false);
+  const [avatarError, setAvatarError] = useState(false);
   const hoverPreviewTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -339,6 +411,10 @@ export const BookmarkCard = memo(function BookmarkCard({
     setPreviewActive(false);
     setTextExpanded(false);
   }, [tweet.id]);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [tweet.author.avatarUrl]);
 
   const clearHoverPreviewTimer = () => {
     if (hoverPreviewTimerRef.current !== null) {
@@ -918,12 +994,13 @@ export const BookmarkCard = memo(function BookmarkCard({
                   onClick={(e) => e.stopPropagation()}
                   className="shrink-0 rounded-full transition hover:opacity-85"
                 >
-                  {tweet.author.avatarUrl ? (
+                  {tweet.author.avatarUrl && !avatarError ? (
                     <img
                       src={tweet.author.avatarUrl}
                       alt={tweet.author.handle}
                       loading="lazy"
                       decoding="async"
+                      onError={() => setAvatarError(true)}
                       className="h-9 w-9 rounded-full border border-[#26262C] object-cover"
                     />
                   ) : (
@@ -932,12 +1009,13 @@ export const BookmarkCard = memo(function BookmarkCard({
                     </div>
                   )}
                 </a>
-              ) : tweet.author.avatarUrl ? (
+              ) : tweet.author.avatarUrl && !avatarError ? (
                 <img
                   src={tweet.author.avatarUrl}
                   alt={tweet.author.handle}
                   loading="lazy"
                   decoding="async"
+                  onError={() => setAvatarError(true)}
                   className="h-9 w-9 shrink-0 rounded-full border border-[#26262C] object-cover"
                 />
               ) : (

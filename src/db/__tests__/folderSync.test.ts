@@ -450,4 +450,63 @@ describe('folderSync mergeFolderSyncPayloads', () => {
     );
     expect(legacyMerged.tags[0]?.autoFolderIds).toEqual(['f1', 'f2']);
   });
+
+  it('preserves quotedPost when merging a newer tweet payload where quotedPost was dropped', () => {
+    const olderWithQuote = {
+      id: '9001',
+      url: 'https://x.com/u/status/9001',
+      author: {
+        id: 'u1',
+        name: 'User',
+        handle: 'u',
+        avatarUrl: 'https://pbs.twimg.com/a.jpg',
+      },
+      text: '本文',
+      media: [],
+      quotedPost: {
+        id: '8001',
+        authorName: 'Quoted',
+        authorHandle: 'q',
+        text: '削除前の引用テキスト',
+        url: 'https://x.com/q/status/8001',
+      },
+      hasMedia: false,
+      hasThread: false,
+      createdAt: 1000,
+      fetchedAt: 2000,
+    };
+    const newerWithoutQuote = {
+      ...olderWithQuote,
+      quotedPost: undefined,
+      fetchedAt: 5000,
+    };
+
+    const merged = mergeFolderSyncPayloads(
+      {
+        version: 1,
+        exportedAt: 2000,
+        accounts: [],
+        tweets: [olderWithQuote],
+        accountBookmarks: [],
+        folders: [],
+        tags: [],
+        smartFolders: [],
+      },
+      {
+        version: 1,
+        exportedAt: 5000,
+        accounts: [],
+        tweets: [newerWithoutQuote],
+        accountBookmarks: [],
+        folders: [],
+        tags: [],
+        smartFolders: [],
+      },
+    );
+
+    expect(merged.tweets).toHaveLength(1);
+    expect(merged.tweets[0].quotedPost?.id).toBe('8001');
+    expect(merged.tweets[0].quotedPost?.text).toBe('削除前の引用テキスト');
+    expect(merged.tweets[0].fetchedAt).toBe(5000);
+  });
 });

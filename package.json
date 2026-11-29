@@ -1,7 +1,7 @@
 {
   "name": "markvault-x",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Local-first X (Twitter) bookmark organizer, archiver, and media vault extension.",
   "type": "module",
   "scripts": {

@@ -13,6 +13,7 @@ import {
   Filter,
   Folder as FolderIcon,
   Image as ImageIcon,
+  ImageOff,
   Lock,
   Play,
   RotateCcw,
@@ -20,7 +21,10 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { toQuotedVaultMediaIndex } from '../../background/mediaDownloader';
+import {
+  getQuotedVaultMediaKey,
+  toQuotedVaultMediaIndex,
+} from '../../background/mediaDownloader';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { hasAnyOpenPopover } from '../utils/modalStack';
 import { useThumbnailUrl } from '../hooks/useThumbnailUrl';
@@ -140,12 +144,27 @@ const AuthorMiniThumb = memo(function AuthorMiniThumb({
     !primaryMedia && item.tweet.quotedPost
       ? item.tweet.quotedPost.id
       : item.tweet.id;
+  const vaultKey =
+    !primaryMedia && item.tweet.quotedPost
+      ? getQuotedVaultMediaKey(item.tweet.id, targetMedia?.index ?? 0)
+      : `${item.tweet.id}_${targetMedia?.index ?? 0}`;
 
   const { src } = useThumbnailUrl(
     thumbOwnerId,
     targetMedia?.index ?? 0,
     targetMedia?.thumbnailUrl || targetMedia?.url || '',
+    targetMedia
+      ? {
+          vaultKey,
+          mediaType: targetMedia.type,
+        }
+      : undefined,
   );
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
 
   if (!targetMedia) {
     return (
@@ -174,13 +193,20 @@ const AuthorMiniThumb = memo(function AuthorMiniThumb({
       aria-label="メディアを拡大表示"
       className="group/thumb relative aspect-square w-full cursor-zoom-in overflow-hidden rounded-lg border border-[#26262C] bg-[#0A0A0C] transition hover:border-[#3B82F6]/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
     >
-      <img
-        src={src}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        className="h-full w-full object-cover transition-transform duration-200 group-hover/thumb:scale-105"
-      />
+      {!src || imgError ? (
+        <div className="flex h-full w-full items-center justify-center bg-[#141418] text-[#8E8E98]/70">
+          <ImageOff className="h-4 w-4" />
+        </div>
+      ) : (
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setImgError(true)}
+          className="h-full w-full object-cover transition-transform duration-200 group-hover/thumb:scale-105"
+        />
+      )}
       {isVideo && (
         <span className="absolute right-1 bottom-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white">
           <Play className="h-2.5 w-2.5 fill-current" />

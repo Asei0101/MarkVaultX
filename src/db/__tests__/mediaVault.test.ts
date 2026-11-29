@@ -6,6 +6,11 @@ import {
   removeTweetMediaFromVault,
   saveTweetMediaToVault,
 } from '../../background/mediaDownloader';
+import {
+  backfillMissingThumbnails,
+  cacheThumbnailForMedia,
+  resetFailedThumbnailCacheKeys,
+} from '../thumbnailer';
 import { MarkVaultDB } from '../dexie';
 import type { Folder, TweetEntity } from '../../types';
 
@@ -286,5 +291,123 @@ describe('mediaDownloader & Media Vault', () => {
     expect(writtenFiles.has('vault/2119000000000000100_0.jpg')).toBe(false);
     expect(writtenFiles.has('vault/2119000000000000100_q_0.png')).toBe(false);
     expect(writtenFiles.has('vault/2119000000000000200_q_0.mp4')).toBe(true);
+  });
+
+  it('populates thumbnailCache when saving media to Vault and restores photo thumbnails from OPFS on 404', async () => {
+    await testDb.tweets.put(sampleTweet);
+
+    const writtenFiles = new Map<string, Blob>();
+    const writeFile = vi.fn(async (opfsPath: string, blob: Blob) => {
+      writtenFiles.set(opfsPath, blob);
+      return blob.size;
+    });
+    const readVaultFileFn = vi.fn(async (opfsPath: string) => {
+      const b = writtenFiles.get(opfsPath);
+      return b ? new File([b], 'cached.jpg', { type: b.type }) : null;
+    });
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('.mp4')) {
+        return new Response(new Blob(['mp4-bytes'], { type: 'video/mp4' }), {
+          status: 200,
+          headers: { 'content-type': 'video/mp4' },
+        });
+      }
+      return new Response(new Blob(['jpg-bytes'], { type: 'image/jpeg' }), {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    }) as unknown as typeof fetch;
+
+    await saveTweetMediaToVault(sampleTweet.id, {
+      database: testDb,
+      writeFile,
+      fetchFn,
+    });
+
+    // 写真・動画ポスター双方の thumbnailCache が生成される
+    expect(
+      await testDb.thumbnailCache.get(`${sampleTweet.id}_0`),
+    ).toBeDefined();
+    expect(
+      await testDb.thumbnailCache.get(`${sampleTweet.id}_1`),
+    ).toBeDefined();
+
+    // 写真サムネキャッシュだけ消えて元URLが404でも、OPFS Vault からサムネを復元できる
+    await testDb.thumbnailCache.delete(`${sampleTweet.id}_0`);
+    const failingFetch = vi.fn(
+      async () => new Response(null, { status: 404 }),
+    ) as unknown as typeof fetch;
+
+    const restored = await cacheThumbnailForMedia(
+      sampleTweet.id,
+      sampleTweet.media[0],
+      testDb,
+      failingFetch,
+      { readVaultFileFn },
+    );
+    expect(restored).toBe(true);
+    expect(failingFetch).not.toHaveBeenCalled();
+    expect(
+      await testDb.thumbnailCache.get(`${sampleTweet.id}_0`),
+    ).toBeDefined();
+  });
+
+  it('backfills missing thumbnails once and avoids retrying 404 keys within the same session', async () => {
+    resetFailedThumbnailCacheKeys();
+    const tOk: TweetEntity = {
+      ...sampleTweet,
+      id: '3000000000000000001',
+      media: [
+        {
+          index: 0,
+          type: 'photo',
+          url: 'https://pbs.twimg.com/media/ok.jpg?name=orig',
+          thumbnailUrl: 'https://pbs.twimg.com/media/ok.jpg',
+        },
+      ],
+    };
+    const t404: TweetEntity = {
+      ...sampleTweet,
+      id: '3000000000000000002',
+      media: [
+        {
+          index: 0,
+          type: 'photo',
+          url: 'https://pbs.twimg.com/media/gone.jpg?name=orig',
+          thumbnailUrl: 'https://pbs.twimg.com/media/gone.jpg',
+        },
+      ],
+    };
+
+    await testDb.tweets.bulkPut([tOk, t404]);
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('gone.jpg')) {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(new Blob(['ok-img'], { type: 'image/jpeg' }), {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    }) as unknown as typeof fetch;
+
+    const cachedKeys: string[] = [];
+    const res1 = await backfillMissingThumbnails([tOk, t404], {
+      database: testDb,
+      fetchFn,
+      onCached: (k) => cachedKeys.push(k),
+    });
+    expect(res1).toEqual({ cachedCount: 1, skippedCount: 0, failedCount: 1 });
+    expect(cachedKeys).toEqual([`${tOk.id}_0`]);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+
+    // 2回目は既存キャッシュも404失敗済みキーも再fetchしない
+    const res2 = await backfillMissingThumbnails([tOk, t404], {
+      database: testDb,
+      fetchFn,
+    });
+    expect(res2).toEqual({ cachedCount: 0, skippedCount: 1, failedCount: 0 });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 });
