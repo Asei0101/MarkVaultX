@@ -20,6 +20,7 @@ import {
 import {
   checkComiketHealth,
   clearComiketExportFlags,
+  formatComiketSendSummary,
   hasComiketHostPermission,
   isComiketSendAbortError,
   requestComiketHostPermission,
@@ -85,6 +86,7 @@ import {
   mergeAndFilterBookmarks,
 } from './utils/bookmarkSelectors';
 import { sortFolders, sortTags } from './utils/orgSort';
+import { computeOrgRecommendations } from './utils/orgRecommendations';
 import {
   downloadSingleMedia,
   downloadTweetAllMedia,
@@ -231,6 +233,8 @@ export function App() {
     'selected' | 'empty_trash'
   >('selected');
   const [deleteOrphanVaultMedia, setDeleteOrphanVaultMedia] = useState(true);
+  const [vaultDeleteTarget, setVaultDeleteTarget] =
+    useState<MergedBookmarkItem | null>(null);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const tutorialOpenRef = useRef(tutorialOpen);
@@ -613,6 +617,7 @@ export function App() {
       try {
         const res = await checkComiketHealth(
           settings.comiketIntegration.baseUrl,
+          { apiToken: settings.comiketIntegration.apiToken },
         );
         if (!cancelled) {
           setComiketHealth(res);
@@ -907,6 +912,43 @@ export function App() {
     selectedTagCounts,
   ]);
 
+  const tweetsById = useMemo(
+    () => new Map(tweets.map((t) => [t.id, t])),
+    [tweets],
+  );
+
+  const bulkRecommendations = useMemo(() => {
+    if (selectedItems.length === 0) {
+      return { recommendedFolders: [], recommendedTags: [] };
+    }
+    const targetAccount =
+      resolvedAccountId ?? selectedItems[0]?.primaryBookmark.accountId ?? null;
+    const scopedHistory = targetAccount
+      ? accountBookmarks.filter((b) => b.accountId === targetAccount)
+      : accountBookmarks;
+    return computeOrgRecommendations({
+      bookmarks: scopedHistory,
+      currentFolderIds: commonSelectedFolderIds,
+      currentTagIds: commonSelectedTagIds,
+      folders: scopedFolders,
+      tags: scopedTags,
+      targetTweets: selectedItems.slice(0, 20).map((i) => i.tweet),
+      tweetsById,
+      excludeTweetIds: new Set(selectedItems.map((i) => i.tweet.id)),
+      maxFolders: 3,
+      maxTags: 5,
+    });
+  }, [
+    selectedItems,
+    resolvedAccountId,
+    accountBookmarks,
+    commonSelectedFolderIds,
+    commonSelectedTagIds,
+    scopedFolders,
+    scopedTags,
+    tweetsById,
+  ]);
+
   const scopedSmartFolders = useMemo(() => {
     return resolvedAccountId !== null
       ? smartFolders.filter((sf) => sf.accountId === resolvedAccountId)
@@ -1187,19 +1229,18 @@ export function App() {
 
   const handleToggleVault = useCallback(
     async (item: MergedBookmarkItem) => {
+      if (item.vaultMediaCount > 0) {
+        setVaultDeleteTarget(item);
+        return;
+      }
       const id = item.tweet.id;
       setVaultBusyIds((prev) => new Set(prev).add(id));
       try {
-        if (item.vaultMediaCount > 0) {
-          await removeTweetMediaFromVault(id);
-          showToast('Vault から削除しました');
-        } else {
-          const res = await saveTweetMediaToVault(id);
-          if (res.savedCount > 0) {
-            showToast(`Vault へ ${res.savedCount}件保存しました`);
-          } else if (res.failedCount > 0) {
-            showToast('一部のメディア保存に失敗しました（未取得または404）');
-          }
+        const res = await saveTweetMediaToVault(id);
+        if (res.savedCount > 0) {
+          showToast(`Vault へ ${res.savedCount}件保存しました`);
+        } else if (res.failedCount > 0) {
+          showToast('一部のメディア保存に失敗しました（未取得または404）');
         }
       } finally {
         setVaultBusyIds((prev) => {
@@ -1210,6 +1251,59 @@ export function App() {
       }
     },
     [showToast],
+  );
+
+  const handleConfirmRemoveVault = useCallback(async () => {
+    const target = vaultDeleteTarget;
+    if (!target) return;
+    setVaultDeleteTarget(null);
+    const id = target.tweet.id;
+    setVaultBusyIds((prev) => new Set(prev).add(id));
+    try {
+      await removeTweetMediaFromVault(id);
+      showToast('Vault から削除しました');
+    } finally {
+      setVaultBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  }, [vaultDeleteTarget, showToast]);
+
+  const handleToggleCardReviewed = useCallback(
+    (item: MergedBookmarkItem) => {
+      void (async () => {
+        const isShared = settings.reviewedScope === 'shared';
+        const currentlyReviewed = isShared
+          ? (item.effectiveReviewed ?? item.bookmarks.every((b) => b.isReviewed))
+          : item.bookmarks.every((b) => b.isReviewed);
+        const nextReviewed = !currentlyReviewed;
+        const snapshotSource = isShared
+          ? accountBookmarks.filter((b) => b.tweetId === item.tweet.id)
+          : item.bookmarks;
+        const targets = item.bookmarks.map((b) => ({
+          accountId: b.accountId,
+          tweetId: b.tweetId,
+        }));
+        if (targets.length === 0) return;
+        const snapshots = cloneBookmarkSnapshots(snapshotSource);
+        await bulkSetBookmarkReviewed(targets, nextReviewed, db, {
+          sharedAcrossAccounts: isShared,
+        });
+        pushUndoSnapshots(
+          nextReviewed ? '整理済みにする' : '未整理にする',
+          snapshots,
+        );
+        showToast(nextReviewed ? '整理済みにしました' : '未整理に戻しました');
+      })();
+    },
+    [
+      settings.reviewedScope,
+      accountBookmarks,
+      pushUndoSnapshots,
+      showToast,
+    ],
   );
 
   const handleDownloadTweetMedia = useCallback(
@@ -1659,7 +1753,9 @@ export function App() {
         showToast('ローカルホスト接続権限が拒否されました');
         return;
       }
-      const res = await checkComiketHealth(settings.comiketIntegration.baseUrl);
+      const res = await checkComiketHealth(settings.comiketIntegration.baseUrl, {
+        apiToken: settings.comiketIntegration.apiToken,
+      });
       setComiketHealth(res);
       if (res.ok) {
         showToast(
@@ -1696,14 +1792,14 @@ export function App() {
             },
           ],
           baseUrl: settings.comiketIntegration.baseUrl,
+          apiToken: settings.comiketIntegration.apiToken,
           targetEvent: settings.comiketIntegration.defaultTargetEvent,
         });
         if (res.ok) {
-          showToast(
-            `${res.event || 'コミケツール'}へ送信しました（登録 ${res.imported}・名寄せ ${res.merged}）`,
-          );
+          showToast(formatComiketSendSummary(res));
           const health = await checkComiketHealth(
             settings.comiketIntegration.baseUrl,
+            { apiToken: settings.comiketIntegration.apiToken },
           );
           setComiketHealth(health);
         } else {
@@ -1764,6 +1860,7 @@ export function App() {
             tweetId: item.tweet.id,
           })),
           baseUrl: settings.comiketIntegration.baseUrl,
+          apiToken: settings.comiketIntegration.apiToken,
           targetEvent: settings.comiketIntegration.defaultTargetEvent,
           signal: controller.signal,
           onProgress: (info) => {
@@ -1771,12 +1868,10 @@ export function App() {
           },
         });
         if (res.sentCount > 0) {
-          showToast(
-            `${res.event || 'コミケツール'}へ ${res.imported}件登録・${res.merged}件名寄せ完了` +
-              (res.failedCount > 0 ? `（失敗 ${res.failedCount}件）` : ''),
-          );
+          showToast(formatComiketSendSummary(res));
           const health = await checkComiketHealth(
             settings.comiketIntegration.baseUrl,
+            { apiToken: settings.comiketIntegration.apiToken },
           );
           setComiketHealth(health);
         } else {
@@ -2450,6 +2545,7 @@ export function App() {
             onSelectTweet={handleSelectTweet}
             onSelectMedia={handleSelectMedia}
             onToggleSelect={toggleSelectTweet}
+            onToggleReviewed={handleToggleCardReviewed}
             onToggleVault={handleToggleVaultCard}
             onSendComiket={(item) => void handleSendSingleToComiket(item)}
             onDownloadTweet={handleDownloadTweetCard}
@@ -2512,6 +2608,7 @@ export function App() {
             onSelectTweet={handleSelectTweet}
             onSelectMedia={handleSelectMedia}
             onToggleSelect={toggleSelectTweet}
+            onToggleReviewed={handleToggleCardReviewed}
             onToggleVault={handleToggleVaultCard}
             onSendComiket={(item) => void handleSendSingleToComiket(item)}
             onDownloadTweet={handleDownloadTweetCard}
@@ -2631,6 +2728,8 @@ export function App() {
         onChangeTagSortMode={handleTagSortModeChange}
         assignedFolderIds={commonSelectedFolderIds}
         assignedTagIds={commonSelectedTagIds}
+        recommendedFolders={bulkRecommendations.recommendedFolders}
+        recommendedTags={bulkRecommendations.recommendedTags}
         progressText={bulkProgressText}
         isBusy={bulkBusy}
         isZipping={isZipping}
@@ -2676,11 +2775,15 @@ export function App() {
         onTagSortModeChange={handleTagSortModeChange}
         defaultOrgCreationScope={settings.defaultOrgCreationScope}
         reviewedScope={settings.reviewedScope}
+        aiSuggestSettings={settings.aiSuggest}
+        localEmbeddingEnabled={settings.localEmbedding.enabled}
         allBookmarksForTweet={
           selectedItem
             ? accountBookmarks.filter((b) => b.tweetId === selectedItem.tweet.id)
             : undefined
         }
+        allAccountBookmarks={accountBookmarks}
+        tweetsById={tweetsById}
         folderCounts={folderCounts}
         tagCounts={tagCounts}
         tweetVaultMetas={selectedTweetVaultMetas}
@@ -2777,6 +2880,23 @@ export function App() {
         onCheckboxChange={setDeleteOrphanVaultMedia}
         onConfirm={() => void handleConfirmDeleteBookmarks()}
         onCancel={() => setDeleteDialogTargets(null)}
+      />
+
+      <ConfirmDialog
+        open={vaultDeleteTarget !== null}
+        title={
+          vaultDeleteTarget
+            ? `Vault 保存メディア（${vaultDeleteTarget.vaultMediaCount}件）を削除しますか？`
+            : 'Vault 保存メディアを削除しますか？'
+        }
+        description={
+          'ローカルの Media Vault から原本メディアを削除します。\n\n元のポストやアカウントが削除・凍結されている場合、削除すると二度と再取得できません。削除前に「Xで開く」等で元ポストが残っているか確認することをおすすめします。'
+        }
+        confirmLabel="Vault から削除する"
+        cancelLabel="キャンセル"
+        danger={true}
+        onConfirm={() => void handleConfirmRemoveVault()}
+        onCancel={() => setVaultDeleteTarget(null)}
       />
 
       <TutorialOverlay

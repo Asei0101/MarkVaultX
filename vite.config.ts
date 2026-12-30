@@ -16,6 +16,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         dashboard: resolve(__dirname, 'src/dashboard/index.html'),
+        offscreenEmbedding: resolve(__dirname, 'src/offscreen/embedding.html'),
       },
     },
   },

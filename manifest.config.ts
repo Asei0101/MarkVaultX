@@ -6,14 +6,22 @@ export default defineManifest({
   description:
     "Local-first X (Twitter) bookmark organizer, archiver, and media vault.",
   version: "1.0.1",
-  permissions: ["storage", "unlimitedStorage", "downloads", "tabs"],
+  permissions: ["storage", "unlimitedStorage", "downloads", "tabs", "offscreen"],
+  content_security_policy: {
+    extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';",
+  },
   host_permissions: [
     "https://x.com/*",
     "https://twitter.com/*",
     "https://pbs.twimg.com/*",
     "https://video.twimg.com/*",
   ],
-  optional_host_permissions: ["http://localhost/*", "http://127.0.0.1/*"],
+  optional_host_permissions: [
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "https://*/*",
+    "https://generativelanguage.googleapis.com/*",
+  ],
   action: {
     default_title: "MarkVault X を開く",
     default_icon: {

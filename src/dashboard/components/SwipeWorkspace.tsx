@@ -77,6 +77,10 @@ import {
   TAG_SORT_OPTIONS,
 } from '../utils/orgSort';
 import { matchesOrgQuery } from '../utils/orgSearch';
+import { computeOrgRecommendations } from '../utils/orgRecommendations';
+import { useAiOrgRecommendations } from '../hooks/useAiOrgRecommendations';
+import { useSemanticMatches } from '../hooks/useSemanticMatches';
+import { SmartRecommendationsStrip } from './SmartRecommendationsStrip';
 import {
   hasAnyExternalModal,
   hasAnyOpenPopover,
@@ -824,6 +828,107 @@ export function SwipeWorkspace({
 
   const hasMatchingFolder = !folderQuery || matchingFolders.length > 0;
   const hasMatchingTag = !tagQuery || matchingTags.length > 0;
+
+  const tweetsById = useMemo(() => {
+    const map = new Map<string, MergedBookmarkItem['tweet']>();
+    for (const it of allScopedItems) {
+      map.set(it.tweet.id, it.tweet);
+    }
+    return map;
+  }, [allScopedItems]);
+
+  const activeFolderIdsForRec = useMemo(
+    () => Array.from(new Set([...assignedFolderIdSet, ...subFolderIds])),
+    [assignedFolderIdSet, subFolderIds],
+  );
+
+  const semanticMatches = useSemanticMatches(
+    currentItem?.tweet.id,
+    Boolean(settings.localEmbedding?.enabled),
+  );
+
+  const localRecommendations = useMemo(() => {
+    if (!currentItem) {
+      return { recommendedFolders: [], recommendedTags: [] };
+    }
+    const scopedBookmarks = allScopedItems.flatMap((it) =>
+      it.bookmarks.filter((b) => b.accountId === targetAccountId),
+    );
+    return computeOrgRecommendations({
+      bookmarks: scopedBookmarks,
+      currentFolderIds: activeFolderIdsForRec,
+      currentTagIds: draftTagIds,
+      folders: accountFolders,
+      tags: accountTags,
+      targetTweet: currentItem.tweet,
+      tweetsById,
+      excludeTweetId: currentItem.tweet.id,
+      maxFolders: 3,
+      maxTags: 5,
+      semanticNeighbors: semanticMatches.neighbors,
+      semanticFolderScores: semanticMatches.folderScores,
+      semanticTagScores: semanticMatches.tagScores,
+    });
+  }, [
+    currentItem,
+    activeFolderIdsForRec,
+    draftTagIds,
+    allScopedItems,
+    tweetsById,
+    targetAccountId,
+    accountFolders,
+    accountTags,
+    semanticMatches,
+  ]);
+
+  const {
+    recommendedFolders,
+    recommendedTags,
+    aiEnabled,
+    aiLoading,
+    aiApplied,
+    runAiSuggest,
+  } = useAiOrgRecommendations({
+    local: localRecommendations,
+    targetTweet: currentItem?.tweet ?? null,
+    bookmarks: allScopedItems.map((it) => it.primaryBookmark),
+    tweetsById,
+    folders: accountFolders,
+    tags: accountTags,
+    currentFolderIds: activeFolderIdsForRec,
+    currentTagIds: draftTagIds,
+    aiSettings: settings.aiSuggest,
+    semanticNeighbors: semanticMatches.neighbors,
+    maxFolders: 3,
+    maxTags: 5,
+  });
+
+  const handleApplyAllRecommendedTagsInSwipe = useCallback(async () => {
+    if (!currentItem || recommendedTags.length === 0) return;
+    const toAdd = recommendedTags.map((r) => r.tag.id);
+    const targetBms = currentItem.bookmarks;
+    await addTagsToBookmarks(
+      targetBms.map((b) => ({ accountId: b.accountId, tweetId: b.tweetId })),
+      toAdd,
+      { reviewedScope: settings.reviewedScope },
+    );
+    setDraftTagIds((prev) => Array.from(new Set([...prev, ...toAdd])));
+    emitTutorialAction('swipe_org');
+    onNotify(`おすすめタグ ${toAdd.length}件を適用しました`);
+  }, [currentItem, recommendedTags, settings.reviewedScope, onNotify]);
+
+  const handleApplyAllRecommendedFoldersInSwipe = useCallback(async () => {
+    if (!currentItem || recommendedFolders.length === 0) return;
+    const toAdd = recommendedFolders.map((r) => r.folder.id);
+    const targetBms = currentItem.bookmarks;
+    await addFoldersToBookmarks(
+      targetBms.map((b) => ({ accountId: b.accountId, tweetId: b.tweetId })),
+      toAdd,
+      { reviewedScope: settings.reviewedScope },
+    );
+    emitTutorialAction('swipe_org');
+    onNotify(`おすすめフォルダ ${toAdd.length}件を適用しました`);
+  }, [currentItem, recommendedFolders, settings.reviewedScope, onNotify]);
 
   const exactFolderMatch = useMemo(
     () =>
@@ -2296,6 +2401,33 @@ export function SwipeWorkspace({
                 }}
                 className="max-h-72 space-y-2.5 overflow-y-auto rounded-lg border border-[#26262C]/80 bg-[#0A0A0C] p-2.5"
               >
+                {!folderQuery && (recommendedFolders.length > 0 || aiEnabled) && (
+                  <SmartRecommendationsStrip
+                    title="おすすめフォルダ"
+                    items={recommendedFolders.map(
+                      ({ folder, tier, reason, detail, source }) => ({
+                        id: folder.id,
+                        kind: 'folder' as const,
+                        label: folder.name,
+                        color: folder.color,
+                        tier,
+                        reason,
+                        detail,
+                        source,
+                        autoVaultMedia: folder.autoVaultMedia,
+                        onClick: () => void assignDirectFolder(folder),
+                      }),
+                    )}
+                    aiEnabled={aiEnabled}
+                    aiLoading={aiLoading}
+                    aiApplied={aiApplied}
+                    onRunAiSuggest={() => void runAiSuggest(aiApplied)}
+                    onApplyAll={() =>
+                      void handleApplyAllRecommendedFoldersInSwipe()
+                    }
+                    compact
+                  />
+                )}
                 {matchingFolders.length > 0 && (
                   <div className={`grid ${folderTileGridClass}`}>
                     {matchingFolders.map((folder) => {
@@ -2609,6 +2741,32 @@ export function SwipeWorkspace({
               </form>
 
               <div className="max-h-56 space-y-2 overflow-y-auto rounded-lg border border-[#26262C]/80 bg-[#0A0A0C] p-2">
+                {!tagQuery && (recommendedTags.length > 0 || aiEnabled) && (
+                  <SmartRecommendationsStrip
+                    title="おすすめタグ"
+                    items={recommendedTags.map(
+                      ({ tag, tier, reason, detail, source }) => ({
+                        id: tag.id,
+                        kind: 'tag' as const,
+                        label: `#${tag.name}`,
+                        color: tag.color,
+                        tier,
+                        reason,
+                        detail,
+                        source,
+                        onClick: () => void handleToggleTagInstant(tag.id),
+                      }),
+                    )}
+                    aiEnabled={aiEnabled}
+                    aiLoading={aiLoading}
+                    aiApplied={aiApplied}
+                    onRunAiSuggest={() => void runAiSuggest(aiApplied)}
+                    onApplyAll={() =>
+                      void handleApplyAllRecommendedTagsInSwipe()
+                    }
+                    compact
+                  />
+                )}
                 {matchingTags.length > 0 &&
                   (() => {
                     const renderTagBtn = (tag: Tag, keyPrefix: string) => {

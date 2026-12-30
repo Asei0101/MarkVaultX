@@ -1,3 +1,4 @@
+import { isPlayableVideoUrl } from '../content/graphqlParser';
 import { db, type MarkVaultDB } from '../db/dexie';
 import {
   deleteVaultFile,
@@ -120,12 +121,33 @@ export async function saveTweetMediaToVault(
 
   for (const target of targets) {
     const { media, key, mediaIndex, opfsStem, thumbOwnerId } = target;
+    const isVideoMedia =
+      media.type === 'video' || media.type === 'animated_gif';
+    const hasPlayableVideo = !isVideoMedia || isPlayableVideoUrl(media.url);
+
     const existing = await database.mediaVaultMeta.get(key);
-    if (existing) {
+    // 動画メディアに対して過去にサムネイル画像が誤保存されていた場合、本物のMP4が取得できていれば上書き修復する
+    const existingIsDegradedVideoImage = Boolean(
+      existing &&
+        isVideoMedia &&
+        hasPlayableVideo &&
+        existing.mimeType.toLowerCase().startsWith('image/'),
+    );
+
+    if (existing && !existingIsDegradedVideoImage) {
       await cacheThumbnailForMedia(thumbOwnerId, media, database, fetchFn, {
         vaultKey: key,
       }).catch(() => false);
       skippedCount += 1;
+      continue;
+    }
+
+    // 動画メディアなのに実MP4 URLが未取得（サムネURLのみ/空）の場合は、画像を動画として誤保存しない
+    if (isVideoMedia && !hasPlayableVideo) {
+      await cacheThumbnailForMedia(thumbOwnerId, media, database, fetchFn, {
+        vaultKey: key,
+      }).catch(() => false);
+      failedCount += 1;
       continue;
     }
 
@@ -155,9 +177,23 @@ export async function saveTweetMediaToVault(
         media.type,
       );
       const mimeType = inferMimeType(headerMime, blob.type, media, ext);
+
+      // 動画メディアに対してサーバーが画像(サムネ等)を返した場合は誤保存を防ぐ
+      if (isVideoMedia && mimeType.toLowerCase().startsWith('image/')) {
+        await cacheThumbnailForMedia(thumbOwnerId, media, database, fetchFn, {
+          vaultKey: key,
+        }).catch(() => false);
+        failedCount += 1;
+        continue;
+      }
+
       const opfsPath = `vault/${opfsStem}.${ext}`;
 
       const sizeBytes = await writeFile(opfsPath, blob);
+      if (existing && existing.opfsPath && existing.opfsPath !== opfsPath) {
+        const deleteFile = deps.deleteFile ?? deleteVaultFile;
+        await deleteFile(existing.opfsPath).catch(() => undefined);
+      }
       const meta: MediaVaultMeta = {
         key,
         tweetId: tweet.id,

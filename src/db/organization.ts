@@ -79,12 +79,33 @@ function uniqueIds(ids: string[]): string[] {
   return Array.from(new Set(ids.filter(Boolean)));
 }
 
+export function normalizeOrgKeywords(
+  keywords: readonly string[] | undefined,
+): string[] {
+  if (!Array.isArray(keywords)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of keywords) {
+    const cleaned = String(raw ?? '')
+      .trim()
+      .replace(/^#+/, '')
+      .trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
 export async function createFolder(
   params: {
     accountId?: string;
     name: string;
     color?: string;
     icon?: string;
+    keywords?: string[];
     autoVaultMedia?: boolean;
     autoSendToComiket?: boolean;
   },
@@ -108,6 +129,7 @@ export async function createFolder(
   );
 
   const now = Date.now();
+  const normalizedKeywords = normalizeOrgKeywords(params.keywords);
   const folder: Folder = {
     id: crypto.randomUUID(),
     accountId: targetAccountId,
@@ -115,6 +137,7 @@ export async function createFolder(
     color:
       params.color ?? PRESET_COLORS[scopedExisting.length % PRESET_COLORS.length],
     icon: params.icon,
+    ...(normalizedKeywords.length > 0 ? { keywords: normalizedKeywords } : {}),
     autoVaultMedia: Boolean(params.autoVaultMedia),
     autoSendToComiket: Boolean(params.autoSendToComiket),
     order: maxOrder + 1,
@@ -135,6 +158,7 @@ export async function updateFolder(
       | 'name'
       | 'color'
       | 'icon'
+      | 'keywords'
       | 'autoVaultMedia'
       | 'autoSendToComiket'
       | 'order'
@@ -149,6 +173,9 @@ export async function updateFolder(
       throw new Error('フォルダ名を入力してください');
     }
     normalized.name = trimmed;
+  }
+  if (Array.isArray(normalized.keywords)) {
+    normalized.keywords = normalizeOrgKeywords(normalized.keywords);
   }
   await database.folders.update(folderId, normalized);
 }
@@ -228,6 +255,7 @@ export async function createTag(
     accountId?: string;
     name: string;
     color?: string;
+    keywords?: string[];
     autoFolderIds?: string[];
   },
   database: MarkVaultDB = db,
@@ -253,11 +281,13 @@ export async function createTag(
     : [];
 
   const now = Date.now();
+  const normalizedKeywords = normalizeOrgKeywords(params.keywords);
   const tag: Tag = {
     id: crypto.randomUUID(),
     accountId: targetAccountId,
     name: cleaned,
     color: params.color ?? PRESET_COLORS[allTags.length % PRESET_COLORS.length],
+    ...(normalizedKeywords.length > 0 ? { keywords: normalizedKeywords } : {}),
     ...(normalizedAutoFolders.length > 0
       ? { autoFolderIds: normalizedAutoFolders }
       : {}),
@@ -273,7 +303,7 @@ export async function createTag(
 export async function updateTag(
   tagId: string,
   changes: Partial<
-    Pick<Tag, 'accountId' | 'name' | 'color' | 'autoFolderIds'>
+    Pick<Tag, 'accountId' | 'name' | 'color' | 'keywords' | 'autoFolderIds'>
   >,
   database: MarkVaultDB = db,
 ): Promise<void> {
@@ -284,6 +314,9 @@ export async function updateTag(
       throw new Error('タグ名を入力してください');
     }
     normalized.name = cleaned;
+  }
+  if (Array.isArray(normalized.keywords)) {
+    normalized.keywords = normalizeOrgKeywords(normalized.keywords);
   }
   if (Array.isArray(normalized.autoFolderIds)) {
     normalized.autoFolderIds = uniqueIds(normalized.autoFolderIds);

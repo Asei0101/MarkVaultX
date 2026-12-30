@@ -240,11 +240,13 @@ export function FolderTagDrawer({
   // モーダル編集（即時自動保存）
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editFolderName, setEditFolderName] = useState('');
+  const [folderKeywordInput, setFolderKeywordInput] = useState('');
   const [folderModalTagSearch, setFolderModalTagSearch] = useState('');
   const [folderUnappliedCount, setFolderUnappliedCount] = useState(0);
 
   const [editingTagId, setEditingTagId] = useState<string | null>(null);
   const [editTagName, setEditTagName] = useState('');
+  const [tagKeywordInput, setTagKeywordInput] = useState('');
   const [tagModalFolderSearch, setTagModalFolderSearch] = useState('');
   const [tagUnappliedCount, setTagUnappliedCount] = useState(0);
   const [applyingLink, setApplyingLink] = useState(false);
@@ -369,6 +371,7 @@ export function FolderTagDrawer({
   useEffect(() => {
     if (!editingFolderId) {
       setEditFolderName('');
+      setFolderKeywordInput('');
       setFolderModalTagSearch('');
       setFolderUnappliedCount(0);
       folderModalTagOrderRef.current = null;
@@ -379,6 +382,7 @@ export function FolderTagDrawer({
       setEditFolderName(target.name);
       pendingFolderNameRef.current = { id: target.id, name: target.name };
     }
+    setFolderKeywordInput('');
     setFolderModalTagSearch('');
     const frame = window.requestAnimationFrame(() => {
       editFolderInputRef.current?.focus();
@@ -390,6 +394,7 @@ export function FolderTagDrawer({
   useEffect(() => {
     if (!editingTagId) {
       setEditTagName('');
+      setTagKeywordInput('');
       setTagModalFolderSearch('');
       setTagUnappliedCount(0);
       tagModalFolderOrderRef.current = null;
@@ -400,6 +405,7 @@ export function FolderTagDrawer({
       setEditTagName(target.name);
       pendingTagNameRef.current = { id: target.id, name: target.name };
     }
+    setTagKeywordInput('');
     setTagModalFolderSearch('');
     const frame = window.requestAnimationFrame(() => {
       editTagInputRef.current?.focus();
@@ -2063,6 +2069,94 @@ export function FolderTagDrawer({
                 )}
               </div>
 
+              {/* 関連キーワード（エイリアス）登録 */}
+              <div className="space-y-2 rounded-xl border border-[#26262C] bg-[#0A0A0C]/60 p-3">
+                <div>
+                  <div className="text-[11px] font-semibold text-[#F4F4F6]">
+                    サジェスト用 関連キーワード（任意）
+                  </div>
+                  <p className="mt-0.5 text-[10px] text-[#8E8E98]">
+                    本文やハッシュタグにこれらの語が含まれると、このフォルダが最優先でサジェストされます（カンマ・Enterで追加）
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={folderKeywordInput}
+                    onChange={(e) => setFolderKeywordInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const parts = folderKeywordInput
+                          .split(/[,、，\s\u3000]+/)
+                          .map((s) => s.trim().replace(/^#+/, ''))
+                          .filter(Boolean);
+                        if (parts.length > 0) {
+                          void updateFolder(editingFolder.id, {
+                            keywords: [
+                              ...(editingFolder.keywords ?? []),
+                              ...parts,
+                            ],
+                          });
+                          setFolderKeywordInput('');
+                        }
+                      }
+                    }}
+                    placeholder="例: C109, 新刊, お品書き"
+                    className="min-w-0 flex-1 rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 text-xs text-[#F4F4F6] placeholder-[#6B6B76] outline-none focus:border-[#3B82F6]"
+                  />
+                  <button
+                    type="button"
+                    disabled={!folderKeywordInput.trim()}
+                    onClick={() => {
+                      const parts = folderKeywordInput
+                        .split(/[,、，\s\u3000]+/)
+                        .map((s) => s.trim().replace(/^#+/, ''))
+                        .filter(Boolean);
+                      if (parts.length === 0) return;
+                      void updateFolder(editingFolder.id, {
+                        keywords: [
+                          ...(editingFolder.keywords ?? []),
+                          ...parts,
+                        ],
+                      });
+                      setFolderKeywordInput('');
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#3B82F6] px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    追加
+                  </button>
+                </div>
+                {(editingFolder.keywords?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {(editingFolder.keywords ?? []).map((kw) => (
+                      <span
+                        key={kw}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#3B82F6]/35 bg-[#3B82F6]/12 px-2 py-0.5 text-[11px] text-[#BFDBFE]"
+                      >
+                        <span>{kw}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateFolder(editingFolder.id, {
+                              keywords: (editingFolder.keywords ?? []).filter(
+                                (k) => k !== kw,
+                              ),
+                            })
+                          }
+                          aria-label={`${kw}を削除`}
+                          className="text-[#93C5FD] hover:text-red-300"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* 双方向関連付け：このフォルダへ自動分類するタグ */}
               {(() => {
                 const folderAcc = editingFolder.accountId || SHARED_ACCOUNT_ID;
@@ -2351,6 +2445,88 @@ export function FolderTagDrawer({
                   </select>
                 </div>
               )}
+
+              {/* 関連キーワード（エイリアス）登録 */}
+              <div className="space-y-2 rounded-xl border border-[#26262C] bg-[#0A0A0C]/60 p-3">
+                <div>
+                  <div className="text-[11px] font-semibold text-[#F4F4F6]">
+                    サジェスト用 関連キーワード（任意）
+                  </div>
+                  <p className="mt-0.5 text-[10px] text-[#8E8E98]">
+                    本文やハッシュタグにこれらの語が含まれると、このタグが最優先でサジェストされます（カンマ・Enterで追加）
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={tagKeywordInput}
+                    onChange={(e) => setTagKeywordInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const parts = tagKeywordInput
+                          .split(/[,、，\s\u3000]+/)
+                          .map((s) => s.trim().replace(/^#+/, ''))
+                          .filter(Boolean);
+                        if (parts.length > 0) {
+                          void updateTag(editingTag.id, {
+                            keywords: [...(editingTag.keywords ?? []), ...parts],
+                          });
+                          setTagKeywordInput('');
+                        }
+                      }
+                    }}
+                    placeholder="例: LLM, Claude, プロンプト"
+                    className="min-w-0 flex-1 rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 text-xs text-[#F4F4F6] placeholder-[#6B6B76] outline-none focus:border-[#3B82F6]"
+                  />
+                  <button
+                    type="button"
+                    disabled={!tagKeywordInput.trim()}
+                    onClick={() => {
+                      const parts = tagKeywordInput
+                        .split(/[,、，\s\u3000]+/)
+                        .map((s) => s.trim().replace(/^#+/, ''))
+                        .filter(Boolean);
+                      if (parts.length === 0) return;
+                      void updateTag(editingTag.id, {
+                        keywords: [...(editingTag.keywords ?? []), ...parts],
+                      });
+                      setTagKeywordInput('');
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#3B82F6] px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    追加
+                  </button>
+                </div>
+                {(editingTag.keywords?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {(editingTag.keywords ?? []).map((kw) => (
+                      <span
+                        key={kw}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#3B82F6]/35 bg-[#3B82F6]/12 px-2 py-0.5 text-[11px] text-[#BFDBFE]"
+                      >
+                        <span>{kw}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateTag(editingTag.id, {
+                              keywords: (editingTag.keywords ?? []).filter(
+                                (k) => k !== kw,
+                              ),
+                            })
+                          }
+                          aria-label={`${kw}を削除`}
+                          className="text-[#93C5FD] hover:text-red-300"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {/* 双方向関連付け：自動追加先フォルダ */}
               {(() => {

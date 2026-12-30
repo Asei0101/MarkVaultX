@@ -159,9 +159,17 @@ describe('mediaDownloader & Media Vault', () => {
     await testDb.folders.bulkPut(folders);
 
     const writeFile = vi.fn(async (_p: string, b: Blob) => b.size);
-    const fetchFn = vi.fn(async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('.mp4')) {
+        return new Response(new Blob(['video-data'], { type: 'video/mp4' }), {
+          status: 200,
+          headers: { 'content-type': 'video/mp4' },
+        });
+      }
       return new Response(new Blob(['data'], { type: 'image/jpeg' }), {
         status: 200,
+        headers: { 'content-type': 'image/jpeg' },
       });
     }) as unknown as typeof fetch;
 
@@ -409,5 +417,90 @@ describe('mediaDownloader & Media Vault', () => {
     });
     expect(res2).toEqual({ cachedCount: 0, skippedCount: 1, failedCount: 0 });
     expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses to save thumbnail images as video Vault files and repairs previously degraded video entries once real MP4 arrives', async () => {
+    const degradedVideoTweet: TweetEntity = {
+      ...sampleTweet,
+      id: '3000000000000000099',
+      media: [
+        {
+          index: 0,
+          type: 'video',
+          url: 'https://pbs.twimg.com/ext_tw_video_thumb/99/poster.jpg',
+          thumbnailUrl: 'https://pbs.twimg.com/ext_tw_video_thumb/99/poster.jpg',
+        },
+      ],
+    };
+    await testDb.tweets.put(degradedVideoTweet);
+
+    const writtenFiles = new Map<string, Blob>();
+    const deletedFiles: string[] = [];
+    const writeFile = vi.fn(async (opfsPath: string, blob: Blob) => {
+      writtenFiles.set(opfsPath, blob);
+      return blob.size;
+    });
+    const deleteFile = vi.fn(async (opfsPath: string) => {
+      deletedFiles.push(opfsPath);
+      writtenFiles.delete(opfsPath);
+    });
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('.mp4')) {
+        return new Response(new Blob(['real-mp4-bytes'], { type: 'video/mp4' }), {
+          status: 200,
+          headers: { 'content-type': 'video/mp4' },
+        });
+      }
+      return new Response(new Blob(['poster-bytes'], { type: 'image/jpeg' }), {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    }) as unknown as typeof fetch;
+
+    // サムネURLしかない動画は Vault に誤保存しない（サムネキャッシュのみ作成）
+    const resDegraded = await saveTweetMediaToVault(degradedVideoTweet.id, {
+      database: testDb,
+      writeFile,
+      deleteFile,
+      fetchFn,
+    });
+    expect(resDegraded).toEqual({ savedCount: 0, skippedCount: 0, failedCount: 1 });
+    expect(writtenFiles.size).toBe(0);
+    expect(await testDb.mediaVaultMeta.count()).toBe(0);
+
+    // 過去に誤保存された image/jpeg の Vault メタが存在しても、本物の MP4 が入れば自動修復される
+    await testDb.mediaVaultMeta.put({
+      key: `${degradedVideoTweet.id}_0`,
+      tweetId: degradedVideoTweet.id,
+      mediaIndex: 0,
+      opfsPath: `vault/${degradedVideoTweet.id}_0.jpg`,
+      mimeType: 'image/jpeg',
+      sizeBytes: 12,
+      savedAt: 1000,
+    });
+    await testDb.tweets.put({
+      ...degradedVideoTweet,
+      media: [
+        {
+          index: 0,
+          type: 'video',
+          url: 'https://video.twimg.com/ext_tw_video/99/vid.mp4',
+          thumbnailUrl: 'https://pbs.twimg.com/ext_tw_video_thumb/99/poster.jpg',
+        },
+      ],
+    });
+
+    const resRepaired = await saveTweetMediaToVault(degradedVideoTweet.id, {
+      database: testDb,
+      writeFile,
+      deleteFile,
+      fetchFn,
+    });
+    expect(resRepaired).toEqual({ savedCount: 1, skippedCount: 0, failedCount: 0 });
+    expect(deletedFiles).toContain(`vault/${degradedVideoTweet.id}_0.jpg`);
+    const meta = await testDb.mediaVaultMeta.get(`${degradedVideoTweet.id}_0`);
+    expect(meta?.mimeType).toBe('video/mp4');
+    expect(meta?.opfsPath).toBe(`vault/${degradedVideoTweet.id}_0.mp4`);
   });
 });

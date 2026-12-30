@@ -13,6 +13,7 @@ const TUTORIAL_COMPLETED_KEY = 'markvault_tutorial_completed';
 export type SyncableAppSettings = Omit<AppSettings, 'folderSync'>;
 
 export const DEFAULT_CARD_HOVER_ACTIONS: CardHoverActionId[] = [
+  'reviewed',
   'download',
   'vault',
   'comiket',
@@ -26,6 +27,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   cardBadgeDisplayMode: 'hover',
   cardAlwaysShowMeta: false,
   cardAlwaysShowVaultBadge: false,
+  showBadgesOnX: true,
   cardHoverActions: [...DEFAULT_CARD_HOVER_ACTIONS],
   cardHoverActionOrder: [...DEFAULT_CARD_HOVER_ACTIONS],
   showCardSelectCheckboxOnHover: false,
@@ -52,8 +54,23 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   comiketIntegration: {
     enabled: false,
     baseUrl: 'http://localhost:3456',
+    apiToken: '',
     defaultTargetEvent: '',
     showSentBadgeOnCard: true,
+  },
+  aiSuggest: {
+    provider: 'off',
+    triggerMode: 'auto',
+    geminiApiKey: '',
+    geminiModel: 'gemini-3.5-flash-lite',
+    localBaseUrl: 'http://localhost:11434/v1',
+    localModel: '',
+    localApiKey: '',
+  },
+  localEmbedding: {
+    enabled: false,
+    modelId: 'onnx-community/ruri-v3-30m-ONNX',
+    quantization: 'q8',
   },
 };
 
@@ -151,7 +168,16 @@ export function extractSyncableSettings(
   settings: AppSettings,
 ): SyncableAppSettings {
   const { folderSync: _ignored, ...rest } = settings;
-  return structuredClone(rest);
+  const cloned = structuredClone(rest);
+  // フォルダ同期JSONへAPIキーを平文保存しないようマスクして除外
+  if (cloned.aiSuggest) {
+    cloned.aiSuggest.geminiApiKey = '';
+    cloned.aiSuggest.localApiKey = '';
+  }
+  if (cloned.comiketIntegration) {
+    cloned.comiketIntegration.apiToken = '';
+  }
+  return cloned;
 }
 
 export function mergeSyncableSettings(
@@ -172,6 +198,23 @@ export function mergeSyncableSettings(
     comiketIntegration: {
       ...(base.comiketIntegration ?? DEFAULT_APP_SETTINGS.comiketIntegration),
       ...(incoming.comiketIntegration ?? {}),
+      apiToken:
+        incoming.comiketIntegration?.apiToken ||
+        base.comiketIntegration?.apiToken ||
+        '',
+    },
+    aiSuggest: {
+      ...(base.aiSuggest ?? DEFAULT_APP_SETTINGS.aiSuggest),
+      ...(incoming.aiSuggest ?? {}),
+      // ローカル端末のAPIキーを同期データ（空文字）で消さない
+      geminiApiKey:
+        incoming.aiSuggest?.geminiApiKey ||
+        base.aiSuggest?.geminiApiKey ||
+        '',
+      localApiKey:
+        incoming.aiSuggest?.localApiKey ||
+        base.aiSuggest?.localApiKey ||
+        '',
     },
   });
   return extractSyncableSettings(merged);
@@ -304,15 +347,24 @@ function mergeWithDefaults(stored?: Partial<AppSettings>): AppSettings {
     stored?.cardHoverActionOrder,
     stored?.cardHoverActions,
   );
+  const hadReviewedInStoredOrder =
+    Array.isArray(stored?.cardHoverActionOrder) &&
+    stored.cardHoverActionOrder.includes('reviewed');
+  const mergedCardHoverActions: CardHoverActionId[] = Array.isArray(
+    stored?.cardHoverActions,
+  )
+    ? !hadReviewedInStoredOrder && !stored.cardHoverActions.includes('reviewed')
+      ? ['reviewed', ...stored.cardHoverActions]
+      : stored.cardHoverActions
+    : [...DEFAULT_CARD_HOVER_ACTIONS];
   return {
     ...DEFAULT_APP_SETTINGS,
     ...stored,
     cardAlwaysShowMeta: Boolean(stored?.cardAlwaysShowMeta ?? false),
     cardAlwaysShowVaultBadge: Boolean(stored?.cardAlwaysShowVaultBadge ?? false),
+    showBadgesOnX: stored?.showBadgesOnX ?? true,
     cardHoverActionOrder,
-    cardHoverActions: Array.isArray(stored?.cardHoverActions)
-      ? stored.cardHoverActions
-      : [...DEFAULT_CARD_HOVER_ACTIONS],
+    cardHoverActions: mergedCardHoverActions,
     showCardSelectCheckboxOnHover: Boolean(
       stored?.showCardSelectCheckboxOnHover ?? false,
     ),
@@ -367,6 +419,48 @@ function mergeWithDefaults(stored?: Partial<AppSettings>): AppSettings {
     comiketIntegration: {
       ...DEFAULT_APP_SETTINGS.comiketIntegration,
       ...(stored?.comiketIntegration ?? {}),
+    },
+    aiSuggest: {
+      provider:
+        stored?.aiSuggest?.provider === 'browser_builtin' ||
+        stored?.aiSuggest?.provider === 'gemini' ||
+        stored?.aiSuggest?.provider === 'openai_compatible'
+          ? stored.aiSuggest.provider
+          : 'off',
+      triggerMode:
+        stored?.aiSuggest?.triggerMode === 'manual' ? 'manual' : 'auto',
+      geminiApiKey:
+        typeof stored?.aiSuggest?.geminiApiKey === 'string'
+          ? stored.aiSuggest.geminiApiKey
+          : '',
+      geminiModel:
+        typeof stored?.aiSuggest?.geminiModel === 'string' &&
+        stored.aiSuggest.geminiModel.trim()
+          ? stored.aiSuggest.geminiModel.trim()
+          : DEFAULT_APP_SETTINGS.aiSuggest.geminiModel,
+      localBaseUrl:
+        typeof stored?.aiSuggest?.localBaseUrl === 'string' &&
+        stored.aiSuggest.localBaseUrl.trim()
+          ? stored.aiSuggest.localBaseUrl.trim()
+          : DEFAULT_APP_SETTINGS.aiSuggest.localBaseUrl,
+      localModel:
+        typeof stored?.aiSuggest?.localModel === 'string'
+          ? stored.aiSuggest.localModel.trim()
+          : '',
+      localApiKey:
+        typeof stored?.aiSuggest?.localApiKey === 'string'
+          ? stored.aiSuggest.localApiKey
+          : '',
+    },
+    localEmbedding: {
+      enabled: Boolean(stored?.localEmbedding?.enabled ?? false),
+      modelId:
+        typeof stored?.localEmbedding?.modelId === 'string' &&
+        stored.localEmbedding.modelId.trim()
+          ? stored.localEmbedding.modelId.trim()
+          : DEFAULT_APP_SETTINGS.localEmbedding.modelId,
+      quantization:
+        stored?.localEmbedding?.quantization === 'fp32' ? 'fp32' : 'q8',
     },
   };
 }

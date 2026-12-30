@@ -1,26 +1,36 @@
 import {
+  estimateTimestampFromSortIndex,
   extractAccountFromGraphQL,
   extractAccountFromInitialState,
+  hasBookmarksTimelinePayload,
   isBookmarksGraphQLUrl,
   isBookmarksPagePath,
   isPaginatedBookmarksUrl,
+  isPlayableVideoUrl,
+  isTweetEntityIncomplete,
   isViewerGraphQLUrl,
   parseBookmarksEntries,
+  parseTweetFromRawGraphQL,
   toOriginalImageUrl,
   type ParsedBookmarkEntry,
 } from './graphqlParser';
 import {
   closeQuickOrganizerPopup,
+  setQuickOrganizerAiLoading,
   showQuickOrganizerPopup,
   showQuickRemovePrompt,
+  updateQuickOrganizerPopupState,
 } from './quickOrganizerUi';
+import { TweetBadgeInjector } from './tweetBadgeInjector';
 import type {
   Account,
   ExtensionMessage,
+  GetTweetBadgesBatchResponse,
   QuickCheckBookmarkExistsResponse,
   QuickOrganizeStatePayload,
   QuickRemoveBookmarkResponse,
   SyncBookmarksResponse,
+  TweetBadgeInfo,
   TweetEntity,
   TweetMediaItem,
 } from '../types';
@@ -68,6 +78,78 @@ const pendingUnbookmarkRequests = new Map<
   string,
   (response: unknown) => void
 >();
+const pendingCachedTweetRequests = new Map<string, (rawTweet: unknown) => void>();
+const pendingTweetDetailRequests = new Map<
+  string,
+  (res: { ok: boolean; rawTweet?: unknown; rawPayload?: unknown }) => void
+>();
+
+function requestCachedTweetFromMain(
+  tweetId: string,
+  timeoutMs = 150,
+): Promise<unknown | null> {
+  return new Promise((resolve) => {
+    const requestId = `cache_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const timer = window.setTimeout(() => {
+      if (pendingCachedTweetRequests.delete(requestId)) {
+        resolve(null);
+      }
+    }, timeoutMs);
+    pendingCachedTweetRequests.set(requestId, (rawTweet) => {
+      window.clearTimeout(timer);
+      resolve(rawTweet ?? null);
+    });
+    window.postMessage(
+      {
+        source: ISOLATED_WORLD_SOURCE,
+        type: 'GET_CACHED_TWEET',
+        payload: { requestId, tweetId },
+      },
+      '*',
+    );
+  });
+}
+
+function requestTweetDetailFromMain(
+  tweetId: string,
+  opts: { forceFetch?: boolean; timeoutMs?: number } = {},
+): Promise<TweetEntity | null> {
+  return new Promise((resolve) => {
+    const requestId = `detail_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const timer = window.setTimeout(() => {
+      if (pendingTweetDetailRequests.delete(requestId)) {
+        resolve(null);
+      }
+    }, opts.timeoutMs ?? 8000);
+    pendingTweetDetailRequests.set(requestId, (res) => {
+      window.clearTimeout(timer);
+      if (!res?.ok) {
+        resolve(null);
+        return;
+      }
+      const parsed =
+        (res.rawTweet
+          ? parseTweetFromRawGraphQL(res.rawTweet, tweetId)
+          : null) ??
+        (res.rawPayload
+          ? parseTweetFromRawGraphQL(res.rawPayload, tweetId)
+          : null);
+      resolve(parsed);
+    });
+    window.postMessage(
+      {
+        source: ISOLATED_WORLD_SOURCE,
+        type: 'FETCH_TWEET_DETAIL',
+        payload: {
+          requestId,
+          tweetId,
+          forceFetch: Boolean(opts.forceFetch),
+        },
+      },
+      '*',
+    );
+  });
+}
 
 // 1. Cookie / DOM からのアカウント補助取得
 function readTwidCookieUserId(): string | null {
@@ -121,22 +203,84 @@ function readAccountFromDomFallback(
     }
   }
 
+  const reservedPaths = new Set([
+    'home',
+    'explore',
+    'notifications',
+    'messages',
+    'i',
+    'settings',
+    'compose',
+    'premium_sign_up',
+    'search',
+    'grok',
+    'jobs',
+    'communities',
+  ]);
+
   if (!handle && profileLink) {
     const hrefMatch = (profileLink.getAttribute('href') || '').match(
       /^\/([A-Za-z0-9_]{1,30})(?:\/|$)/,
     );
-    if (
-      hrefMatch &&
-      ![
-        'home',
-        'explore',
-        'notifications',
-        'messages',
-        'i',
-        'settings',
-      ].includes(hrefMatch[1].toLowerCase())
-    ) {
+    if (hrefMatch && !reservedPaths.has(hrefMatch[1].toLowerCase())) {
       handle = hrefMatch[1];
+    }
+  }
+
+  // 新版 X (x-web) サイドバーからのフォールバック抽出
+  if (!handle || !name || !avatarUrl) {
+    const sidebarButtons = document.querySelectorAll<HTMLElement>(
+      'header button, nav button, aside button',
+    );
+    for (const btn of sidebarButtons) {
+      const text = btn.innerText || '';
+      const handleMatch = text.match(/@([A-Za-z0-9_]{1,30})/);
+      if (!handleMatch) continue;
+      if (!handle) handle = handleMatch[1];
+      if (!name) {
+        const lines = text
+          .split('\n')
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0 && !s.startsWith('@'));
+        if (lines.length > 0) name = lines[0];
+      }
+      if (!avatarUrl) {
+        const img = btn.querySelector<HTMLImageElement>('img');
+        if (img?.src) avatarUrl = img.src;
+      }
+      break;
+    }
+  }
+
+  if (!handle || !avatarUrl) {
+    const sidebarAvatar = document.querySelector<HTMLImageElement>(
+      'header img[alt^="@"], nav img[alt^="@"]',
+    );
+    if (sidebarAvatar) {
+      const altHandle = (sidebarAvatar.getAttribute('alt') || '')
+        .replace(/^@/, '')
+        .trim();
+      if (!handle && /^[A-Za-z0-9_]{1,30}$/.test(altHandle)) {
+        handle = altHandle;
+      }
+      if (!avatarUrl && sidebarAvatar.src) {
+        avatarUrl = sidebarAvatar.src;
+      }
+    }
+  }
+
+  if (!handle) {
+    const sidebarLinks = document.querySelectorAll<HTMLAnchorElement>(
+      'header a[data-base-ui-tooltip-trigger][href^="/"], nav a[data-base-ui-tooltip-trigger][href^="/"]',
+    );
+    for (const link of sidebarLinks) {
+      const hrefMatch = (link.getAttribute('href') || '').match(
+        /^\/([A-Za-z0-9_]{1,30})(?:\/|$)/,
+      );
+      if (hrefMatch && !reservedPaths.has(hrefMatch[1].toLowerCase())) {
+        handle = hrefMatch[1];
+        break;
+      }
     }
   }
 
@@ -152,15 +296,30 @@ function readAccountFromDomFallback(
   };
 }
 
+function isPlaceholderAccountName(
+  name: string | undefined,
+  id: string,
+): boolean {
+  const trimmed = (name || '').trim();
+  if (!trimmed || trimmed === id) return true;
+  return /^User \d+$/i.test(trimmed);
+}
+
 function mergeAccountInfo(next: Account): Account {
   if (!currentAccount || currentAccount.id !== next.id) {
     currentAccount = next;
     return currentAccount;
   }
+  const mergedHandle = next.handle || currentAccount.handle;
+  const mergedName = !isPlaceholderAccountName(next.name, next.id)
+    ? next.name
+    : !isPlaceholderAccountName(currentAccount.name, next.id)
+      ? currentAccount.name
+      : mergedHandle || next.name || currentAccount.name;
   currentAccount = {
     id: next.id,
-    handle: next.handle || currentAccount.handle,
-    name: next.name || currentAccount.name,
+    handle: mergedHandle,
+    name: mergedName,
     avatarUrl: next.avatarUrl || currentAccount.avatarUrl,
     lastSyncedAt: Math.max(next.lastSyncedAt, currentAccount.lastSyncedAt),
   };
@@ -303,6 +462,7 @@ async function flushPendingTweets(): Promise<void> {
         widgetStatusDetail = `同期成功: 新規${res.addedCount}件 / 更新${res.updatedCount}件 (合計${res.totalForAccount}件)`;
         console.info('[MarkVault X]', widgetStatusDetail);
         updateFloatingWidgetBadge();
+        tweetBadgeInjector.refreshVisibleTweets();
       } else {
         const errText =
           res && !res.ok
@@ -357,18 +517,37 @@ async function resolveAccountForQuickAction(): Promise<Account> {
 }
 
 function extractDomTweetFallback(tweetId: string): TweetEntity {
-  const articles = Array.from(
+  const legacyArticles = Array.from(
     document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]'),
   );
+  const articles =
+    legacyArticles.length > 0
+      ? legacyArticles
+      : Array.from(document.querySelectorAll<HTMLElement>('article')).filter(
+          (a) => !a.closest('[data-slot="embedded-tweet-frame"]'),
+        );
   const statusRegex = new RegExp(`/status/${tweetId}(?:[/?#]|$)`);
   let matchedArticle: HTMLElement | null = null;
   let matchedHref = '';
 
   for (const article of articles) {
+    const wrapperHref =
+      article
+        .closest('[data-href*="/status/"]')
+        ?.getAttribute('data-href') || '';
+    if (wrapperHref && statusRegex.test(wrapperHref)) {
+      matchedArticle = article;
+      matchedHref = wrapperHref;
+      break;
+    }
     const links = Array.from(
       article.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]'),
     );
-    const hit = links.find((a) => statusRegex.test(a.getAttribute('href') || ''));
+    const hit = links.find(
+      (a) =>
+        !a.closest('[data-slot="embedded-tweet-frame"]') &&
+        statusRegex.test(a.getAttribute('href') || ''),
+    );
     if (hit) {
       matchedArticle = article;
       matchedHref = hit.getAttribute('href') || '';
@@ -389,7 +568,7 @@ function extractDomTweetFallback(tweetId: string): TweetEntity {
   let name = '';
   let avatarUrl = '';
   let text = '';
-  let createdAt = Date.now();
+  let createdAt = estimateTimestampFromSortIndex(tweetId) ?? Date.now();
   const media: TweetMediaItem[] = [];
 
   if (matchedArticle) {
@@ -398,9 +577,9 @@ function extractDomTweetFallback(tweetId: string): TweetEntity {
       handle = handleMatch[1];
     }
 
-    const userNameEl = matchedArticle.querySelector<HTMLElement>(
-      '[data-testid="User-Name"]',
-    );
+    const userNameEl =
+      matchedArticle.querySelector<HTMLElement>('[data-testid="User-Name"]') ??
+      matchedArticle.querySelector<HTMLElement>('.x-middot-group');
     if (userNameEl) {
       const userText = userNameEl.innerText || '';
       if (!handle) {
@@ -414,16 +593,22 @@ function extractDomTweetFallback(tweetId: string): TweetEntity {
       if (firstLine) name = firstLine;
     }
 
-    const avatarImg = matchedArticle.querySelector<HTMLImageElement>(
-      '[data-testid="Tweet-User-Avatar"] img',
-    );
+    const avatarImg =
+      matchedArticle.querySelector<HTMLImageElement>(
+        '[data-testid="Tweet-User-Avatar"] img',
+      ) ??
+      matchedArticle.querySelector<HTMLImageElement>(
+        '[data-post-avatar="true"] img',
+      );
     if (avatarImg?.src) {
       avatarUrl = avatarImg.src;
     }
 
-    const textEl = matchedArticle.querySelector<HTMLElement>(
-      '[data-testid="tweetText"]',
-    );
+    const textEl =
+      matchedArticle.querySelector<HTMLElement>('[data-testid="tweetText"]') ??
+      matchedArticle.querySelector<HTMLElement>(
+        'div[dir="auto"].whitespace-pre-wrap',
+      );
     if (textEl?.innerText) {
       text = textEl.innerText.trim();
     }
@@ -437,14 +622,33 @@ function extractDomTweetFallback(tweetId: string): TweetEntity {
       }
     }
 
-    const photoImgs = Array.from(
+    const legacyPhotoImgs = Array.from(
       matchedArticle.querySelectorAll<HTMLImageElement>(
         '[data-testid="tweetPhoto"] img',
       ),
     );
+    const rawPhotoImgs =
+      legacyPhotoImgs.length > 0
+        ? legacyPhotoImgs
+        : Array.from(
+            matchedArticle.querySelectorAll<HTMLImageElement>(
+              'img[src*="pbs.twimg.com/media/"]',
+            ),
+          );
+    const photoImgs = rawPhotoImgs.filter(
+      (img) =>
+        !img.closest('[data-slot="embedded-tweet-frame"]') &&
+        !img.closest('[data-testid="videoPlayer"]') &&
+        !img.closest('[data-testid="videoComponent"]') &&
+        !/(?:video_thumb|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)/i.test(
+          img.src || '',
+        ),
+    );
+    const seenMediaUrls = new Set<string>();
     photoImgs.forEach((img) => {
       const src = img.src || '';
-      if (!src) return;
+      if (!src || seenMediaUrls.has(src)) return;
+      seenMediaUrls.add(src);
       media.push({
         index: media.length,
         type: 'photo',
@@ -454,17 +658,44 @@ function extractDomTweetFallback(tweetId: string): TweetEntity {
     });
 
     const videoEls = Array.from(
-      matchedArticle.querySelectorAll<HTMLVideoElement>('video[poster]'),
-    );
+      matchedArticle.querySelectorAll<HTMLVideoElement>('video'),
+    ).filter((v) => !v.closest('[data-slot="embedded-tweet-frame"]'));
     videoEls.forEach((video) => {
       const poster = video.poster || '';
-      if (!poster) return;
-      if (media.some((m) => m.thumbnailUrl === poster)) return;
+      const rawVideoSrc =
+        video.currentSrc ||
+        video.src ||
+        video.querySelector<HTMLSourceElement>('source')?.src ||
+        '';
+      const playableUrl = isPlayableVideoUrl(rawVideoSrc) ? rawVideoSrc : '';
+      if (!poster && !playableUrl) return;
+      if (poster && seenMediaUrls.has(poster)) return;
+      if (poster) seenMediaUrls.add(poster);
       media.push({
         index: media.length,
         type: 'video',
-        url: poster,
+        // サムネイルURLを動画URLと偽装せず、未取得時は空にして後追い補完対象とする
+        url: playableUrl,
         thumbnailUrl: poster,
+      });
+    });
+
+    // 再生前で <video> がまだ描画されていない動画・GIFサムネイルも検出する
+    const videoThumbImgs = Array.from(
+      matchedArticle.querySelectorAll<HTMLImageElement>(
+        '[data-testid="videoPlayer"] img, [data-testid="videoComponent"] img, img[src*="video_thumb"], img[src*="amplify_video_thumb"], img[src*="ext_tw_video_thumb"], img[src*="tweet_video_thumb"]',
+      ),
+    ).filter((img) => !img.closest('[data-slot="embedded-tweet-frame"]'));
+    videoThumbImgs.forEach((img) => {
+      const src = img.src || '';
+      if (!src || seenMediaUrls.has(src)) return;
+      seenMediaUrls.add(src);
+      const isGif = /tweet_video_thumb/i.test(src);
+      media.push({
+        index: media.length,
+        type: isGif ? 'animated_gif' : 'video',
+        url: '',
+        thumbnailUrl: src,
       });
     });
   }
@@ -493,81 +724,259 @@ function extractDomTweetFallback(tweetId: string): TweetEntity {
   };
 }
 
-const recentlyTriggeredQuickOrganize = new Map<string, number>();
+function toTweetBadgeInfoFromQuickState(
+  state: QuickOrganizeStatePayload | null | undefined,
+): TweetBadgeInfo | null {
+  if (!state?.ok || !state.tweetId) return null;
+  const folderMap = new Map((state.folders ?? []).map((f) => [f.id, f]));
+  const tagMap = new Map((state.tags ?? []).map((t) => [t.id, t]));
+  const folders = (state.folderIds ?? [])
+    .map((id) => folderMap.get(id))
+    .filter((f): f is NonNullable<typeof f> => Boolean(f))
+    .sort((a, b) => a.order - b.order)
+    .map((f) => ({ id: f.id, name: f.name, color: f.color }));
+  const tags = (state.tagIds ?? [])
+    .map((id) => tagMap.get(id))
+    .filter((t): t is NonNullable<typeof t> => Boolean(t))
+    .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
+    .map((t) => ({ id: t.id, name: t.name, color: t.color }));
+  return {
+    tweetId: state.tweetId,
+    bookmarked: true,
+    isReviewed: Boolean(state.isReviewed),
+    folders,
+    tags,
+  };
+}
 
-async function handleBookmarkCreatedOnX(tweetId: string): Promise<void> {
+const tweetBadgeInjector = new TweetBadgeInjector({
+  fetchBadgesBatch: (tweetIds) =>
+    sendRuntimeMessage<GetTweetBadgesBatchResponse>({
+      type: 'GET_TWEET_BADGES_BATCH',
+      account: currentAccount ?? readAccountFromDomFallback(lastKnownCookieUserId),
+      tweetIds,
+    }),
+  onOpenOrganizer: (tweetId) => {
+    void handleBookmarkCreatedOnX(tweetId, undefined, { forceOpen: true });
+  },
+  isContextInvalidated: () => contextInvalidated,
+});
+
+function syncBadgeFromQuickState(
+  state: QuickOrganizeStatePayload | null | undefined,
+): QuickOrganizeStatePayload | null {
+  const badge = toTweetBadgeInfoFromQuickState(state);
+  if (badge) {
+    tweetBadgeInjector.updateTweetBadge(badge.tweetId, badge);
+  }
+  return state ?? null;
+}
+
+const recentlyTriggeredQuickOrganize = new Map<string, number>();
+const lastNetworkBookmarkEventAt = new Map<
+  string,
+  { kind: 'create' | 'remove'; at: number }
+>();
+
+async function handleBookmarkCreatedOnX(
+  tweetId: string,
+  rawTweetFromMain?: unknown,
+  opts: { forceOpen?: boolean } = {},
+): Promise<void> {
   if (!tweetId || contextInvalidated) return;
   const now = Date.now();
   const lastAt = recentlyTriggeredQuickOrganize.get(tweetId) ?? 0;
-  if (now - lastAt < 3000) {
+  if (!opts.forceOpen && now - lastAt < 3000) {
+    // すでに直前にDOMクリック経路で発火済みでも、本物のGraphQL生データが後から届いたら即補完する
+    if (rawTweetFromMain) {
+      const enriched = parseTweetFromRawGraphQL(rawTweetFromMain, tweetId);
+      if (enriched) {
+        const account = await resolveAccountForQuickAction();
+        const updatedState = await sendRuntimeMessage<QuickOrganizeStatePayload>(
+          {
+            type: 'QUICK_ENRICH_TWEET',
+            accountId: account.id,
+            tweet: enriched,
+          },
+        );
+        if (updatedState?.ok) {
+          updateQuickOrganizerPopupState(updatedState, {
+            statusMessage: 'ポスト詳細を取得・反映しました',
+          });
+        }
+      }
+    }
     return;
   }
   recentlyTriggeredQuickOrganize.set(tweetId, now);
   console.info('[MarkVault X] quick organizer triggered for tweet:', tweetId);
   const account = await resolveAccountForQuickAction();
-  const tweet = extractDomTweetFallback(tweetId);
+
+  let resolvedTweet: TweetEntity | null = rawTweetFromMain
+    ? parseTweetFromRawGraphQL(rawTweetFromMain, tweetId)
+    : null;
+  if (!resolvedTweet) {
+    const cachedRaw = await requestCachedTweetFromMain(tweetId);
+    if (cachedRaw) {
+      resolvedTweet = parseTweetFromRawGraphQL(cachedRaw, tweetId);
+    }
+  }
+
+  const domFallbackTweet = extractDomTweetFallback(tweetId);
+  const initialTweet = resolvedTweet ?? domFallbackTweet;
+  const needsEnrichment = !resolvedTweet || isTweetEntityIncomplete(initialTweet);
+
   const initState = await sendRuntimeMessage<QuickOrganizeStatePayload>({
     type: 'QUICK_BOOKMARK_INIT',
     account,
-    tweet,
+    tweet: initialTweet,
+    bumpOnExisting: !opts.forceOpen,
   });
 
   if (!initState?.ok || !initState.accountId || !initState.tweetId) {
     return;
   }
 
+  syncBadgeFromQuickState(initState);
+
   const resolvedAccountId = initState.accountId;
   const resolvedTweetId = initState.tweetId;
   const offsetAboveWidget = isBookmarksPagePath(location.pathname);
+
+  const runAutoAiIfNeeded = (state: QuickOrganizeStatePayload) => {
+    if (
+      !state.ok ||
+      !state.aiSuggestEnabled ||
+      state.aiTriggerMode !== 'auto' ||
+      state.aiApplied
+    ) {
+      return;
+    }
+    setQuickOrganizerAiLoading(resolvedTweetId, true);
+    void sendRuntimeMessage<QuickOrganizeStatePayload>({
+      type: 'QUICK_ORGANIZE_AI_SUGGEST',
+      accountId: resolvedAccountId,
+      tweetId: resolvedTweetId,
+      forceRefresh: false,
+    }).then((aiState) => {
+      if (aiState?.ok) {
+        updateQuickOrganizerPopupState(aiState, {
+          aiLoading: false,
+          statusMessage: aiState.aiApplied
+            ? '✨ AIサジェストを反映しました'
+            : 'ブックマークを同期しました',
+        });
+      } else {
+        setQuickOrganizerAiLoading(resolvedTweetId, false);
+      }
+    });
+  };
 
   showQuickOrganizerPopup({
     state: initState,
     tweetPreview: {
       authorHandle:
-        tweet.author.handle && tweet.author.handle !== 'unknown'
-          ? tweet.author.handle
-          : undefined,
-      text: tweet.text,
+        initState.tweetSummary?.authorHandle ??
+        (initialTweet.author.handle && initialTweet.author.handle !== 'unknown'
+          ? initialTweet.author.handle
+          : undefined),
+      text: initState.tweetSummary?.text ?? initialTweet.text,
     },
+    initialStatusMessage: needsEnrichment
+      ? 'ポスト詳細・動画URLを自動補完中...'
+      : 'X ブックマークを同期しました',
     offsetAboveWidget,
     callbacks: {
-      onToggleFolder: (folderId) =>
+      onToggleFolder: async (folderId) =>
+        syncBadgeFromQuickState(
+          await sendRuntimeMessage<QuickOrganizeStatePayload>({
+            type: 'QUICK_ORGANIZE_TOGGLE_FOLDER',
+            accountId: resolvedAccountId,
+            tweetId: resolvedTweetId,
+            folderId,
+            autoMarkReviewed: true,
+          }),
+        ),
+      onToggleTag: async (tagId) =>
+        syncBadgeFromQuickState(
+          await sendRuntimeMessage<QuickOrganizeStatePayload>({
+            type: 'QUICK_ORGANIZE_TOGGLE_TAG',
+            accountId: resolvedAccountId,
+            tweetId: resolvedTweetId,
+            tagId,
+            autoMarkReviewed: true,
+          }),
+        ),
+      onApplyRecommended: async (folderIds, tagIds) =>
+        syncBadgeFromQuickState(
+          await sendRuntimeMessage<QuickOrganizeStatePayload>({
+            type: 'QUICK_ORGANIZE_APPLY_RECOMMENDED',
+            accountId: resolvedAccountId,
+            tweetId: resolvedTweetId,
+            folderIds,
+            tagIds,
+          }),
+        ),
+      onRunAiSuggest: (forceRefresh) =>
         sendRuntimeMessage<QuickOrganizeStatePayload>({
-          type: 'QUICK_ORGANIZE_TOGGLE_FOLDER',
+          type: 'QUICK_ORGANIZE_AI_SUGGEST',
           accountId: resolvedAccountId,
           tweetId: resolvedTweetId,
-          folderId,
-          autoMarkReviewed: true,
+          forceRefresh: Boolean(forceRefresh),
         }),
-      onToggleTag: (tagId) =>
-        sendRuntimeMessage<QuickOrganizeStatePayload>({
-          type: 'QUICK_ORGANIZE_TOGGLE_TAG',
-          accountId: resolvedAccountId,
-          tweetId: resolvedTweetId,
-          tagId,
-          autoMarkReviewed: true,
-        }),
-      onCreateAndAssign: (kind, name) =>
-        sendRuntimeMessage<QuickOrganizeStatePayload>({
-          type: 'QUICK_ORGANIZE_CREATE_AND_ASSIGN',
-          kind,
-          accountId: resolvedAccountId,
-          tweetId: resolvedTweetId,
-          name,
-        }),
-      onSetReviewed: (isReviewed) =>
-        sendRuntimeMessage<QuickOrganizeStatePayload>({
-          type: 'QUICK_ORGANIZE_SET_REVIEWED',
-          accountId: resolvedAccountId,
-          tweetId: resolvedTweetId,
-          isReviewed,
-        }),
+      onCreateAndAssign: async (kind, name) =>
+        syncBadgeFromQuickState(
+          await sendRuntimeMessage<QuickOrganizeStatePayload>({
+            type: 'QUICK_ORGANIZE_CREATE_AND_ASSIGN',
+            kind,
+            accountId: resolvedAccountId,
+            tweetId: resolvedTweetId,
+            name,
+          }),
+        ),
+      onSetReviewed: async (isReviewed) =>
+        syncBadgeFromQuickState(
+          await sendRuntimeMessage<QuickOrganizeStatePayload>({
+            type: 'QUICK_ORGANIZE_SET_REVIEWED',
+            accountId: resolvedAccountId,
+            tweetId: resolvedTweetId,
+            isReviewed,
+          }),
+        ),
       onOpenDashboard: () => {
         closeQuickOrganizerPopup();
         void sendRuntimeMessage({ type: 'OPEN_DASHBOARD' });
       },
     },
   });
+
+  // キャッシュに無かった／動画MP4や引用等が欠落していた場合は、裏でX GraphQLから本物のデータを取得して補完する
+  if (needsEnrichment) {
+    void requestTweetDetailFromMain(resolvedTweetId, {
+      forceFetch: Boolean(resolvedTweet),
+    }).then(async (enrichedTweet) => {
+      if (!enrichedTweet) {
+        updateQuickOrganizerPopupState(initState, {
+          statusMessage: 'ブックマークを同期しました',
+        });
+        runAutoAiIfNeeded(initState);
+        return;
+      }
+      const nextState = await sendRuntimeMessage<QuickOrganizeStatePayload>({
+        type: 'QUICK_ENRICH_TWEET',
+        accountId: resolvedAccountId,
+        tweet: enrichedTweet,
+      });
+      if (nextState?.ok) {
+        updateQuickOrganizerPopupState(nextState, {
+          statusMessage: 'ポスト詳細・メディアを取得しました',
+        });
+        runAutoAiIfNeeded(nextState);
+      }
+    });
+  } else {
+    runAutoAiIfNeeded(initState);
+  }
 }
 
 const recentlyTriggeredQuickRemove = new Map<string, number>();
@@ -593,6 +1002,19 @@ async function handleBookmarkRemovedOnX(tweetId: string): Promise<void> {
   }
 
   const resolvedAccountId = checkRes.accountId;
+
+  // X側でブックマーク解除されたらデフォルトで即ゴミ箱へ移動（スルーしても確実にゴミ箱へ入る）
+  const trashRes = await sendRuntimeMessage<QuickRemoveBookmarkResponse>({
+    type: 'QUICK_REMOVE_BOOKMARK',
+    accountId: resolvedAccountId,
+    tweetId,
+    mode: 'trash',
+  });
+  if (!trashRes?.ok) {
+    return;
+  }
+  tweetBadgeInjector.updateTweetBadge(tweetId, null);
+
   const tweet = extractDomTweetFallback(tweetId);
   const offsetAboveWidget = isBookmarksPagePath(location.pathname);
 
@@ -603,13 +1025,16 @@ async function handleBookmarkRemovedOnX(tweetId: string): Promise<void> {
         : undefined,
     tweetText: tweet.text,
     offsetAboveWidget,
-    onTrash: async () => {
+    onKeep: async () => {
       const res = await sendRuntimeMessage<QuickRemoveBookmarkResponse>({
         type: 'QUICK_REMOVE_BOOKMARK',
         accountId: resolvedAccountId,
         tweetId,
-        mode: 'trash',
+        mode: 'restore',
       });
+      if (res?.ok) {
+        tweetBadgeInjector.refreshVisibleTweets({ clearCache: true });
+      }
       return Boolean(res?.ok);
     },
     onPermanentDelete: async () => {
@@ -619,6 +1044,9 @@ async function handleBookmarkRemovedOnX(tweetId: string): Promise<void> {
         tweetId,
         mode: 'permanent',
       });
+      if (res?.ok) {
+        tweetBadgeInjector.updateTweetBadge(tweetId, null);
+      }
       return Boolean(res?.ok);
     },
   });
@@ -633,9 +1061,52 @@ window.addEventListener('message', (event: MessageEvent) => {
   if (!data || data.source !== MAIN_WORLD_SOURCE) return;
 
   if (data.type === 'BOOKMARK_CREATED') {
-    const payload = data.payload as { tweetId?: string } | undefined;
+    const payload = data.payload as
+      | { tweetId?: string; rawTweet?: unknown }
+      | undefined;
     if (payload?.tweetId) {
-      void handleBookmarkCreatedOnX(payload.tweetId);
+      lastNetworkBookmarkEventAt.set(payload.tweetId, {
+        kind: 'create',
+        at: Date.now(),
+      });
+      void handleBookmarkCreatedOnX(payload.tweetId, payload.rawTweet);
+    }
+    return;
+  }
+
+  if (data.type === 'CACHED_TWEET_RESULT') {
+    const payload = data.payload as
+      | { requestId?: string; rawTweet?: unknown }
+      | undefined;
+    if (payload?.requestId) {
+      const resolver = pendingCachedTweetRequests.get(payload.requestId);
+      if (resolver) {
+        pendingCachedTweetRequests.delete(payload.requestId);
+        resolver(payload.rawTweet ?? null);
+      }
+    }
+    return;
+  }
+
+  if (data.type === 'TWEET_DETAIL_RESULT') {
+    const payload = data.payload as
+      | {
+          requestId?: string;
+          ok?: boolean;
+          rawTweet?: unknown;
+          rawPayload?: unknown;
+        }
+      | undefined;
+    if (payload?.requestId) {
+      const resolver = pendingTweetDetailRequests.get(payload.requestId);
+      if (resolver) {
+        pendingTweetDetailRequests.delete(payload.requestId);
+        resolver({
+          ok: Boolean(payload.ok),
+          rawTweet: payload.rawTweet,
+          rawPayload: payload.rawPayload,
+        });
+      }
     }
     return;
   }
@@ -643,6 +1114,10 @@ window.addEventListener('message', (event: MessageEvent) => {
   if (data.type === 'BOOKMARK_REMOVED') {
     const payload = data.payload as { tweetId?: string } | undefined;
     if (payload?.tweetId) {
+      lastNetworkBookmarkEventAt.set(payload.tweetId, {
+        kind: 'remove',
+        at: Date.now(),
+      });
       void handleBookmarkRemovedOnX(payload.tweetId);
     }
     return;
@@ -705,10 +1180,14 @@ window.addEventListener('message', (event: MessageEvent) => {
     const resolved =
       hint ?? fromState ?? readAccountFromDomFallback(payload?.cookieUserId);
     if (resolved) {
+      const prevAccountId = currentAccount?.id;
       const merged = mergeAccountInfo(resolved);
       console.info('[MarkVault X] account resolved:', merged.id, merged.handle);
       void sendRuntimeMessage({ type: 'UPSERT_ACCOUNT', account: merged });
       void flushPendingTweets();
+      if (prevAccountId !== merged.id) {
+        tweetBadgeInjector.refreshVisibleTweets({ clearCache: true });
+      }
     }
     return;
   }
@@ -726,20 +1205,39 @@ window.addEventListener('message', (event: MessageEvent) => {
     if (isViewerGraphQLUrl(url)) {
       const viewerAccount = extractAccountFromGraphQL(json);
       if (viewerAccount) {
+        const prevAccountId = currentAccount?.id;
         const merged = mergeAccountInfo(viewerAccount);
         console.info('[MarkVault X] viewer account:', merged.id, merged.handle);
         void sendRuntimeMessage({ type: 'UPSERT_ACCOUNT', account: merged });
         void flushPendingTweets();
+        if (prevAccountId !== merged.id) {
+          tweetBadgeInjector.refreshVisibleTweets({ clearCache: true });
+        }
       }
-      return;
+      if (!hasBookmarksTimelinePayload(json)) {
+        return;
+      }
     }
 
-    if (isBookmarksGraphQLUrl(url)) {
+    if (isBookmarksGraphQLUrl(url) || hasBookmarksTimelinePayload(json)) {
       const entries = parseBookmarksEntries(json);
       if (entries.length === 0) {
+        const diagKeys =
+          json && typeof json === 'object'
+            ? Object.keys(json as Record<string, unknown>).slice(0, 8)
+            : [];
+        const dataObj =
+          json &&
+          typeof json === 'object' &&
+          (json as Record<string, unknown>).data &&
+          typeof (json as Record<string, unknown>).data === 'object'
+            ? ((json as Record<string, unknown>).data as Record<string, unknown>)
+            : null;
+        const dataKeys = dataObj ? Object.keys(dataObj).slice(0, 8) : [];
         console.warn(
           '[MarkVault X] Bookmarks GraphQL intercepted but parsed 0 entries:',
           url,
+          { diagKeys, dataKeys },
         );
         if (lastSyncedCountForBadge === 0) {
           widgetStatus = 'empty_parse';
@@ -980,13 +1478,24 @@ function ensureFloatingWidget(): void {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px;
+      padding: 5px;
       border-radius: 9999px;
-      background: rgba(14, 14, 18, 0.92);
-      backdrop-filter: blur(12px);
-      border: 1px solid #26262C;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-      font-family: system-ui, -apple-system, sans-serif;
+      background: rgba(20, 20, 24, 0.95);
+      backdrop-filter: blur(14px);
+      border: 1px solid #2E2E36;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.04);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .mvx-brand-icon {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(140deg, #3b82f6 0%, #2563eb 55%, #10b981 100%);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
     }
     .mvx-pill {
       display: inline-flex;
@@ -1070,6 +1579,11 @@ function ensureFloatingWidget(): void {
   button.className = 'mvx-pill';
   pillButtonEl = button;
 
+  const brandIcon = document.createElement('span');
+  brandIcon.className = 'mvx-brand-icon';
+  brandIcon.innerHTML =
+    '<svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M6 4.5C6 3.67 6.67 3 7.5 3H16.5C17.33 3 18 3.67 18 4.5V20.2C18 20.84 17.27 21.21 16.75 20.83L12 17.35L7.25 20.83C6.73 21.21 6 20.84 6 20.2V4.5Z" fill="#fff"/><path d="M9.4 9.5L11.2 11.3L14.9 7.6" stroke="#1d4ed8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
   const dot = document.createElement('span');
   dot.className = 'mvx-dot';
 
@@ -1080,7 +1594,7 @@ function ensureFloatingWidget(): void {
   badge.className = 'mvx-badge';
   badgeCountEl = badge;
 
-  button.append(dot, label, badge);
+  button.append(brandIcon, dot, label, badge);
   button.addEventListener('click', () => {
     void sendRuntimeMessage({ type: 'OPEN_DASHBOARD' });
   });
@@ -1167,12 +1681,20 @@ function updateFloatingWidgetBadge(): void {
 function extractTweetIdFromBookmarkButton(
   bookmarkBtn: Element,
 ): string | null {
-  const article = bookmarkBtn.closest('article[data-testid="tweet"]');
+  const article =
+    bookmarkBtn.closest('article[data-testid="tweet"]') ??
+    bookmarkBtn.closest('article');
   if (article) {
+    const dataHrefWrapper = article.closest('[data-href*="/status/"]');
+    const wrapperHref = dataHrefWrapper?.getAttribute('data-href') || '';
+    const wrapperMatch = wrapperHref.match(/\/status\/(\d+)/);
+    if (wrapperMatch?.[1]) return wrapperMatch[1];
+
     const links = Array.from(
       article.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]'),
     );
     for (const link of links) {
+      if (link.closest('[data-slot="embedded-tweet-frame"]')) continue;
       const href = link.getAttribute('href') || '';
       const match = href.match(/\/status\/(\d+)/);
       if (match?.[1]) return match[1];
@@ -1184,6 +1706,22 @@ function extractTweetIdFromBookmarkButton(
 
 function initWidgetLifecycle(): void {
   ensureFloatingWidget();
+  tweetBadgeInjector.start();
+
+  // 設定変更（Xページ上バッジ表示のON/OFF）をリアルタイム反映
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local') return;
+      const change = changes['markvault_app_settings'];
+      if (!change) return;
+      const nextVal = change.newValue as { showBadgesOnX?: boolean } | undefined;
+      const enabled = nextVal?.showBadgesOnX ?? true;
+      tweetBadgeInjector.setEnabled(enabled);
+      if (enabled) {
+        tweetBadgeInjector.refreshVisibleTweets();
+      }
+    });
+  }
 
   let lastPath = location.pathname;
   const checkRoute = () => {
@@ -1195,6 +1733,7 @@ function initWidgetLifecycle(): void {
       if (!isBookmarksPagePath(lastPath)) {
         lastPageTailTweetId = null;
       }
+      tweetBadgeInjector.refreshVisibleTweets();
     }
     if (pendingBatches.length > 0) {
       if (!currentAccount) {
@@ -1214,6 +1753,7 @@ function initWidgetLifecycle(): void {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       checkRoute();
+      tweetBadgeInjector.refreshVisibleTweets();
     }
   });
   window.setInterval(checkRoute, 1000);
@@ -1239,24 +1779,49 @@ function initWidgetLifecycle(): void {
     'click',
     (e: MouseEvent) => {
       const target = e.target as Element | null;
-      const addBtn = target?.closest?.('[data-testid="bookmark"]');
-      if (addBtn) {
-        const tweetId = extractTweetIdFromBookmarkButton(addBtn);
-        if (tweetId) {
-          window.setTimeout(() => {
-            void handleBookmarkCreatedOnX(tweetId);
-          }, 450);
-        }
-        return;
-      }
+      const clickAt = Date.now();
+      const hasNetworkEventSinceClick = (tweetId: string): boolean => {
+        const netEvent = lastNetworkBookmarkEventAt.get(tweetId);
+        return Boolean(netEvent && netEvent.at >= clickAt - 200);
+      };
 
-      const removeBtn = target?.closest?.('[data-testid="removeBookmark"]');
+      const removeBtn = target?.closest?.(
+        '[data-testid="removeBookmark"], [data-engagement-action="removeBookmark"], [data-engagement-action="remove_bookmark"], [data-engagement-action="unbookmark"]',
+      );
       if (removeBtn) {
         const tweetId = extractTweetIdFromBookmarkButton(removeBtn);
         if (tweetId) {
           window.setTimeout(() => {
+            if (hasNetworkEventSinceClick(tweetId)) return;
             void handleBookmarkRemovedOnX(tweetId);
-          }, 450);
+          }, 650);
+        }
+        return;
+      }
+
+      const addBtn = target?.closest?.(
+        '[data-testid="bookmark"], [data-engagement-action="bookmark"]',
+      );
+      if (addBtn) {
+        const tweetId = extractTweetIdFromBookmarkButton(addBtn);
+        if (tweetId) {
+          const ariaPressed = addBtn.getAttribute('aria-pressed');
+          const ariaLabel = addBtn.getAttribute('aria-label') || '';
+          const isAlreadyBookmarked =
+            ariaPressed === 'true' ||
+            /解除|削除|remove|unbookmark/i.test(ariaLabel);
+          window.setTimeout(() => {
+            // 本物のネットワーク傍受（CreateBookmark / DeleteBookmark）が届いていればフォールバックは一切発火しない
+            if (hasNetworkEventSinceClick(tweetId)) return;
+            // 直近で削除ハンドラが走っている場合も追加として誤爆させない
+            const lastRemoveAt = recentlyTriggeredQuickRemove.get(tweetId) ?? 0;
+            if (!isAlreadyBookmarked && clickAt - lastRemoveAt < 1500) return;
+            if (isAlreadyBookmarked) {
+              void handleBookmarkRemovedOnX(tweetId);
+            } else {
+              void handleBookmarkCreatedOnX(tweetId);
+            }
+          }, 650);
         }
       }
     },

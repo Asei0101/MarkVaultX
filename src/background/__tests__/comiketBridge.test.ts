@@ -10,6 +10,7 @@ import {
   clearComiketExportFlags,
   collectTweetImagesForComiket,
   ComiketSendAbortError,
+  formatComiketSendSummary,
   maybeAutoSendComiketForFolders,
   sendBookmarksToComiket,
   type ComiketImportItem,
@@ -533,5 +534,55 @@ describe('comiketBridge', () => {
     const allCount = await clearComiketExportFlags(undefined, testDb);
     expect(allCount).toBe(1);
     expect((await testDb.accountBookmarks.get([accA.id, '952']))?.externalExports).toBeUndefined();
+  });
+
+  it('parses Comiket Planner v5/v6 response counts (createdCount, matchedCount, pendingCount, skippedCount) and formats summary', async () => {
+    const t1 = makeTweet('961');
+    const t2 = makeTweet('962');
+    const t3 = makeTweet('963');
+    await upsertSyncedBookmarks({ account: accA, tweets: [t1, t2, t3], syncedAt: 6000 }, testDb);
+
+    const mockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          event: 'C109',
+          policy: 'pending_inbox',
+          matchedCount: 1,
+          createdCount: 0,
+          pendingCount: 2,
+          skippedCount: 0,
+          dismissedSkippedCount: 0,
+          savedImageCount: 3,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as unknown as typeof fetch;
+
+    const result = await sendBookmarksToComiket(
+      {
+        targets: [
+          { accountId: accA.id, tweetId: '961' },
+          { accountId: accA.id, tweetId: '962' },
+          { accountId: accA.id, tweetId: '963' },
+        ],
+        targetEvent: 'C109',
+      },
+      {
+        database: testDb,
+        fetchFn: mockFetch,
+        getSettingsFn: async () => makeSettings(),
+        hasPermissionFn: async () => true,
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.event).toBe('C109');
+    expect(result.imported).toBe(0);
+    expect(result.merged).toBe(1);
+    expect(result.pending).toBe(2);
+    expect(result.skipped).toBe(0);
+    expect(result.sentCount).toBe(3);
+    expect(formatComiketSendSummary(result)).toBe('C109へ送信完了（名寄せ 1件・保留 2件）');
   });
 });

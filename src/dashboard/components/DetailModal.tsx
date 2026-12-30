@@ -54,11 +54,21 @@ import {
 } from '../utils/orgSort';
 import { matchesOrgQuery } from '../utils/orgSearch';
 import {
+  computeOrgRecommendations,
+} from '../utils/orgRecommendations';
+import { useAiOrgRecommendations } from '../hooks/useAiOrgRecommendations';
+import { useSemanticMatches } from '../hooks/useSemanticMatches';
+import {
+  SmartRecommendationsStrip,
+  type SmartRecChipItem,
+} from './SmartRecommendationsStrip';
+import {
   hasAnyOpenPopover,
   isTopmostExternalModal,
 } from '../utils/modalStack';
 import { ColorWheelPicker } from './ColorWheelPicker';
 import { OrgSearchInput } from './OrgSearchInput';
+import { Tooltip } from './Tooltip';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useThumbnailUrl } from '../hooks/useThumbnailUrl';
 import { QuotedMediaPreview } from './QuotedMediaPreview';
@@ -90,7 +100,11 @@ interface DetailModalProps {
   onTagSortModeChange?: (mode: TagSortMode) => void;
   defaultOrgCreationScope?: AppSettings['defaultOrgCreationScope'];
   reviewedScope?: ReviewedScope;
+  aiSuggestSettings?: AppSettings['aiSuggest'];
+  localEmbeddingEnabled?: boolean;
   allBookmarksForTweet?: AccountBookmark[];
+  allAccountBookmarks?: AccountBookmark[];
+  tweetsById?: ReadonlyMap<string, TweetEntity>;
   folderCounts?: Record<string, number>;
   tagCounts?: Record<string, number>;
   tweetVaultMetas: MediaVaultMeta[];
@@ -824,7 +838,11 @@ export const DetailModal = memo(function DetailModal({
   onTagSortModeChange,
   defaultOrgCreationScope = 'shared',
   reviewedScope = 'shared',
+  aiSuggestSettings,
+  localEmbeddingEnabled = false,
   allBookmarksForTweet,
+  allAccountBookmarks = [],
+  tweetsById,
   folderCounts = {},
   tagCounts = {},
   tweetVaultMetas,
@@ -1192,6 +1210,94 @@ export const DetailModal = memo(function DetailModal({
   const hasMatchingFolder = !folderQuery || matchingFolders.length > 0;
   const hasMatchingTag = !tagQuery || matchingTags.length > 0;
 
+  const semanticMatches = useSemanticMatches(
+    item?.tweet.id,
+    localEmbeddingEnabled,
+  );
+
+  const localRecommendations = useMemo(() => {
+    if (!activeBookmark || !item) {
+      return { recommendedFolders: [], recommendedTags: [] };
+    }
+    const scopedBookmarks = allAccountBookmarks.filter(
+      (b) => b.accountId === activeBookmark.accountId,
+    );
+    return computeOrgRecommendations({
+      bookmarks: scopedBookmarks,
+      currentFolderIds: activeBookmark.folderIds,
+      currentTagIds: activeBookmark.tagIds,
+      folders: accountFolders,
+      tags: accountTags,
+      targetTweet: item.tweet,
+      tweetsById,
+      excludeTweetId: item.tweet.id,
+      maxFolders: 3,
+      maxTags: 5,
+      semanticNeighbors: semanticMatches.neighbors,
+      semanticFolderScores: semanticMatches.folderScores,
+      semanticTagScores: semanticMatches.tagScores,
+    });
+  }, [
+    activeBookmark,
+    item,
+    allAccountBookmarks,
+    tweetsById,
+    accountFolders,
+    accountTags,
+    semanticMatches,
+  ]);
+
+  const {
+    recommendedFolders,
+    recommendedTags,
+    aiEnabled,
+    aiLoading,
+    aiApplied,
+    runAiSuggest,
+  } = useAiOrgRecommendations({
+    local: localRecommendations,
+    targetTweet: item?.tweet ?? null,
+    bookmarks: allAccountBookmarks,
+    tweetsById,
+    folders: accountFolders,
+    tags: accountTags,
+    currentFolderIds: activeBookmark?.folderIds ?? [],
+    currentTagIds: activeBookmark?.tagIds ?? [],
+    aiSettings: aiSuggestSettings,
+    semanticNeighbors: semanticMatches.neighbors,
+    maxFolders: 3,
+    maxTags: 5,
+  });
+
+  const handleApplyAllRecommendedFolders = async () => {
+    if (!item || !activeBookmark || recommendedFolders.length === 0) return;
+    const fIds = recommendedFolders.map((r) => r.folder.id);
+    onRecordUndo?.(`おすすめフォルダ ${fIds.length}件を適用`, [activeBookmark]);
+    await addFoldersToBookmarks(
+      [{ accountId: activeBookmark.accountId, tweetId: item.tweet.id }],
+      fIds,
+      { reviewedScope },
+    );
+    onNotify(`おすすめフォルダ ${fIds.length}件を適用しました`);
+  };
+
+  const handleApplyAllRecommendedTags = async () => {
+    if (!item || !activeBookmark || recommendedTags.length === 0) return;
+    const nextTagIds = Array.from(
+      new Set([
+        ...activeBookmark.tagIds,
+        ...recommendedTags.map((r) => r.tag.id),
+      ]),
+    );
+    onRecordUndo?.(`おすすめタグ ${recommendedTags.length}件を適用`, [
+      activeBookmark,
+    ]);
+    await setBookmarkTags(activeBookmark.accountId, item.tweet.id, nextTagIds, {
+      reviewedScope,
+    });
+    onNotify(`おすすめタグ ${recommendedTags.length}件を適用しました`);
+  };
+
   const exactFolderMatch = useMemo(
     () =>
       folderQuery
@@ -1477,7 +1583,8 @@ export const DetailModal = memo(function DetailModal({
 
             {/* 投稿者 & 本文 */}
             <div className="space-y-3 rounded-xl border border-[#26262C] bg-[#141418] p-4">
-              <div className="flex items-center gap-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
                 {authorProfileUrl ? (
                   <a
                     href={authorProfileUrl}
@@ -1553,6 +1660,19 @@ export const DetailModal = memo(function DetailModal({
                     </div>
                   )}
                 </div>
+                </div>
+
+                <Tooltip label="Xで開く" position="top">
+                  <a
+                    href={item.tweet.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Xで開く"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#26262C] bg-[#0A0A0C] text-[#8E8E98] transition hover:border-[#3B82F6]/60 hover:bg-[#1A1A20] hover:text-[#F4F4F6]"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                  </a>
+                </Tooltip>
               </div>
 
               {item.tweet.text && (
@@ -1670,6 +1790,11 @@ export const DetailModal = memo(function DetailModal({
                     type="button"
                     disabled={isVaultBusy}
                     onClick={() => onToggleVault(item)}
+                    title={
+                      hasVaultMedia
+                        ? 'Vault保存済み（クリックで削除確認）'
+                        : '原本メディアをローカル Vault へ保存'
+                    }
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                       hasVaultMedia
                         ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#10B981] hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-400'
@@ -1678,25 +1803,13 @@ export const DetailModal = memo(function DetailModal({
                   >
                     {isVaultBusy ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : hasVaultMedia ? (
-                      <Trash2 className="h-3.5 w-3.5" />
                     ) : (
                       <Lock className="h-3.5 w-3.5" />
                     )}
-                    {hasVaultMedia ? 'Vault削除' : 'Vault保存'}
+                    {hasVaultMedia ? 'Vault保存済' : 'Vault保存'}
                   </button>
                 </>
               )}
-
-              <a
-                href={item.tweet.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#26262C] bg-[#0A0A0C] px-2.5 py-1.5 text-xs font-medium text-[#F4F4F6] transition hover:border-[#3B82F6]/60 hover:bg-[#1A1A20]"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Xで開く
-              </a>
 
               {comiketEnabled && onSendComiket && (
                 <button
@@ -1893,6 +2006,24 @@ export const DetailModal = memo(function DetailModal({
                   trimmedQuery: trimmedFolderInput,
                   onSubmit: handleSubmitFolderInput,
                   emptyMessage: 'フォルダがありません（上の欄から作成）',
+                  recommendedItems: !trimmedFolderInput
+                    ? recommendedFolders.map(
+                        ({ folder, tier, reason, detail, source }): SmartRecChipItem => ({
+                          id: folder.id,
+                          kind: 'folder',
+                          label: folder.name,
+                          color: folder.color,
+                          tier,
+                          reason,
+                          detail,
+                          source,
+                          autoVaultMedia: folder.autoVaultMedia,
+                          onClick: () => void handleToggleFolder(folder),
+                        }),
+                      )
+                    : [],
+                  onApplyAllRecommended: () =>
+                    void handleApplyAllRecommendedFolders(),
                   items: matchingFolders.map((folder) => ({
                     id: folder.id,
                     label: folder.name,
@@ -1928,6 +2059,24 @@ export const DetailModal = memo(function DetailModal({
                   trimmedQuery: trimmedTagInput,
                   onSubmit: handleSubmitTagInput,
                   emptyMessage: 'タグがありません（上の欄から作成）',
+                  recommendedItems: !trimmedTagInput
+                    ? recommendedTags.map(
+                        ({ tag, tier, reason, detail, source }): SmartRecChipItem => ({
+                          id: tag.id,
+                          kind: 'tag',
+                          label: `#${tag.name}`,
+                          color: tag.color,
+                          tier,
+                          reason,
+                          detail,
+                          source,
+                          autoVaultMedia: false,
+                          onClick: () => void handleToggleTag(tag),
+                        }),
+                      )
+                    : [],
+                  onApplyAllRecommended: () =>
+                    void handleApplyAllRecommendedTags(),
                   items: matchingTags.map((tag) => ({
                     id: tag.id,
                     label: `#${tag.name}`,
@@ -2015,10 +2164,27 @@ export const DetailModal = memo(function DetailModal({
                 <div
                   className={`${
                     section.key === 'tag' && tagSortMode === 'by_folder'
-                      ? 'max-h-48'
-                      : 'max-h-36'
-                  } space-y-2 overflow-y-auto rounded-lg border border-[#26262C]/80 bg-[#0A0A0C] p-2`}
+                      ? 'max-h-56'
+                      : 'max-h-44'
+                  } space-y-1.5 overflow-y-auto rounded-lg border border-[#26262C]/80 bg-[#0A0A0C] p-2`}
                 >
+                  {!section.trimmedQuery &&
+                    (section.recommendedItems.length > 0 || aiEnabled) && (
+                      <SmartRecommendationsStrip
+                        title={
+                          section.key === 'folder'
+                            ? 'おすすめフォルダ'
+                            : 'おすすめタグ'
+                        }
+                        items={section.recommendedItems}
+                        aiEnabled={aiEnabled}
+                        aiLoading={aiLoading}
+                        aiApplied={aiApplied}
+                        onRunAiSuggest={() => void runAiSuggest(aiApplied)}
+                        onApplyAll={section.onApplyAllRecommended}
+                        compact
+                      />
+                    )}
                   {section.items.length > 0 &&
                     (section.key === 'tag' && tagSortMode === 'by_folder' ? (
                       <div className="space-y-2">

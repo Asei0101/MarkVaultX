@@ -17,6 +17,9 @@ export interface ComiketHealthResult {
   app?: string;
   version?: string;
   activeEvent?: string;
+  authMode?: string;
+  authenticated?: boolean;
+  userDisplayName?: string;
   error?: string;
   checkedAt: number;
 }
@@ -52,9 +55,17 @@ export interface ComiketImportItem {
 export interface ComiketImportResponse {
   ok: boolean;
   event?: string;
+  // 旧形式 / 互換フィールド
   imported?: number;
   merged?: number;
   skipped?: number;
+  // Comiket Planner v5/v6 レスポンスフィールド
+  createdCount?: number;
+  matchedCount?: number;
+  pendingCount?: number;
+  skippedCount?: number;
+  dismissedSkippedCount?: number;
+  savedImageCount?: number;
   details?: Array<{
     tweetId: string;
     action?: string;
@@ -69,10 +80,25 @@ export interface ComiketSendResult {
   event: string;
   imported: number;
   merged: number;
+  pending: number;
   skipped: number;
   sentCount: number;
   failedCount: number;
   error?: string;
+}
+
+export function formatComiketSendSummary(res: ComiketSendResult): string {
+  const eventLabel = res.event || 'コミケツール';
+  const parts: string[] = [];
+  if (res.imported > 0) parts.push(`新規登録 ${res.imported}件`);
+  if (res.merged > 0) parts.push(`名寄せ ${res.merged}件`);
+  if (res.pending > 0) parts.push(`保留 ${res.pending}件`);
+  if (res.skipped > 0) parts.push(`スキップ ${res.skipped}件`);
+  if (parts.length === 0) {
+    parts.push(`${res.sentCount}件送信`);
+  }
+  const failSuffix = res.failedCount > 0 ? `（失敗 ${res.failedCount}件）` : '';
+  return `${eventLabel}へ送信完了（${parts.join('・')}）${failSuffix}`;
 }
 
 export interface ComiketBridgeDeps {
@@ -170,23 +196,38 @@ export async function requestComiketHostPermission(
   }
 }
 
+export function buildComiketAuthHeaders(
+  apiToken?: string,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  const headers: Record<string, string> = { ...extra };
+  const trimmed = (apiToken ?? '').trim();
+  if (trimmed) {
+    headers.Authorization = `Bearer ${trimmed}`;
+  }
+  return headers;
+}
+
 export async function checkComiketHealth(
   baseUrl: string,
-  deps: Pick<ComiketBridgeDeps, 'fetchFn'> = {},
+  deps: Pick<ComiketBridgeDeps, 'fetchFn'> & { apiToken?: string } = {},
 ): Promise<ComiketHealthResult> {
   const fetchFn = deps.fetchFn ?? fetch;
   const normalized = normalizeComiketBaseUrl(baseUrl);
   const checkedAt = Date.now();
+  const authHeaders = buildComiketAuthHeaders(deps.apiToken);
 
   const controller =
     typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller
-    ? globalThis.setTimeout(() => controller.abort(), 4000)
+    ? globalThis.setTimeout(() => controller.abort(), 6000)
     : null;
 
   try {
     const res = await fetchFn(`${normalized}/api/health`, {
       method: 'GET',
+      credentials: 'include',
+      headers: Object.keys(authHeaders).length > 0 ? authHeaders : undefined,
       signal: controller?.signal,
     });
     if (!res.ok) {
@@ -201,6 +242,7 @@ export async function checkComiketHealth(
       app?: string;
       version?: string;
       activeEvent?: string;
+      authMode?: string;
       error?: string;
     };
     if (!data?.ok) {
@@ -210,11 +252,57 @@ export async function checkComiketHealth(
         checkedAt,
       };
     }
+
+    // クラウド共有モード（passcode）の場合は /api/auth/me でログイン／トークン認証状態も確認
+    if (data.authMode === 'passcode') {
+      try {
+        const meRes = await fetchFn(`${normalized}/api/auth/me`, {
+          method: 'GET',
+          credentials: 'include',
+          headers: Object.keys(authHeaders).length > 0 ? authHeaders : undefined,
+          signal: controller?.signal,
+        });
+        if (meRes.ok) {
+          const meData = (await meRes.json()) as {
+            authenticated?: boolean;
+            user?: { displayName?: string } | null;
+          };
+          if (!meData?.authenticated) {
+            return {
+              ok: false,
+              app: data.app,
+              version: data.version,
+              activeEvent: data.activeEvent,
+              authMode: data.authMode,
+              authenticated: false,
+              error:
+                '未認証です（Comiket Planner のアカウントメニューから「外部連携トークン」を発行して設定するか、このブラウザでログインしてください）',
+              checkedAt,
+            };
+          }
+          return {
+            ok: true,
+            app: data.app,
+            version: data.version,
+            activeEvent: data.activeEvent,
+            authMode: data.authMode,
+            authenticated: true,
+            userDisplayName: meData.user?.displayName,
+            checkedAt,
+          };
+        }
+      } catch {
+        // /api/auth/me 取得失敗時は後段の送信時に判定
+      }
+    }
+
     return {
       ok: true,
       app: data.app,
       version: data.version,
       activeEvent: data.activeEvent,
+      authMode: data.authMode,
+      authenticated: true,
       checkedAt,
     };
   } catch (err) {
@@ -450,6 +538,7 @@ export async function sendBookmarksToComiket(
   params: {
     targets: Array<{ accountId: string; tweetId: string }>;
     baseUrl?: string;
+    apiToken?: string;
     targetEvent?: string;
     signal?: AbortSignal;
     onProgress?: (info: {
@@ -472,6 +561,11 @@ export async function sendBookmarksToComiket(
   const baseUrl = normalizeComiketBaseUrl(
     params.baseUrl ?? settings.comiketIntegration.baseUrl,
   );
+  const apiToken = (
+    params.apiToken ??
+    settings.comiketIntegration.apiToken ??
+    ''
+  ).trim();
 
   let resolvedEvent = (
     params.targetEvent ??
@@ -480,13 +574,14 @@ export async function sendBookmarksToComiket(
   ).trim();
 
   if (!resolvedEvent) {
-    const health = await checkComiketHealth(baseUrl, { fetchFn });
+    const health = await checkComiketHealth(baseUrl, { fetchFn, apiToken });
     if (!health.ok) {
       return {
         ok: false,
         event: '',
         imported: 0,
         merged: 0,
+        pending: 0,
         skipped: 0,
         sentCount: 0,
         failedCount: params.targets.length,
@@ -513,6 +608,7 @@ export async function sendBookmarksToComiket(
       event: resolvedEvent,
       imported: 0,
       merged: 0,
+      pending: 0,
       skipped: 0,
       sentCount: 0,
       failedCount: 0,
@@ -598,6 +694,7 @@ export async function sendBookmarksToComiket(
       event: resolvedEvent,
       imported: 0,
       merged: 0,
+      pending: 0,
       skipped: preSkipped,
       sentCount: 0,
       failedCount: 0,
@@ -612,6 +709,7 @@ export async function sendBookmarksToComiket(
 
   let totalImported = 0;
   let totalMerged = 0;
+  let totalPending = 0;
   let totalSkipped = preSkipped;
   let sentCount = 0;
   let failedCount = 0;
@@ -631,9 +729,10 @@ export async function sendBookmarksToComiket(
     try {
       const res = await fetchFn(`${baseUrl}/api/import/bookmarks`, {
         method: 'POST',
-        headers: {
+        credentials: 'include',
+        headers: buildComiketAuthHeaders(apiToken, {
           'Content-Type': 'application/json',
-        },
+        }),
         signal,
         body: JSON.stringify({
           source: 'markvault-x',
@@ -645,7 +744,10 @@ export async function sendBookmarksToComiket(
 
       if (!res.ok) {
         failedCount += chunk.length;
-        lastError = `HTTP ${res.status}`;
+        lastError =
+          res.status === 401
+            ? '認証エラー (HTTP 401): 設定画面で「外部連携トークン」を入力するか、ブラウザでクラウド版へログインしてください'
+            : `HTTP ${res.status}`;
         continue;
       }
 
@@ -658,9 +760,19 @@ export async function sendBookmarksToComiket(
 
       const chunkEvent = (data.event || resolvedEvent || 'Comiket').trim();
       finalEvent = chunkEvent;
-      totalImported += data.imported ?? 0;
-      totalMerged += data.merged ?? 0;
-      totalSkipped += data.skipped ?? 0;
+      totalImported +=
+        typeof data.imported === 'number'
+          ? data.imported
+          : (data.createdCount ?? 0);
+      totalMerged +=
+        typeof data.merged === 'number'
+          ? data.merged
+          : (data.matchedCount ?? 0);
+      totalPending += data.pendingCount ?? 0;
+      totalSkipped +=
+        typeof data.skipped === 'number'
+          ? data.skipped
+          : (data.skippedCount ?? 0) + (data.dismissedSkippedCount ?? 0);
 
       const exportedAt = Date.now();
       const succeededIds = new Set<string>();
@@ -720,6 +832,7 @@ export async function sendBookmarksToComiket(
     event: finalEvent,
     imported: totalImported,
     merged: totalMerged,
+    pending: totalPending,
     skipped: totalSkipped,
     sentCount,
     failedCount,
@@ -752,12 +865,13 @@ export async function maybeAutoSendComiketForFolders(
   }
 
   const baseUrl = normalizeComiketBaseUrl(settings.comiketIntegration.baseUrl);
+  const apiToken = (settings.comiketIntegration.apiToken ?? '').trim();
   const permitted = await hasPermissionFn(baseUrl);
   if (!permitted) {
     return { triggered: false };
   }
 
-  const health = await checkComiketHealth(baseUrl, { fetchFn });
+  const health = await checkComiketHealth(baseUrl, { fetchFn, apiToken });
   if (!health.ok) {
     // サーバー未起動時はエラーにせず未送信のまま保持
     return { triggered: false };
@@ -771,6 +885,7 @@ export async function maybeAutoSendComiketForFolders(
     {
       targets: [{ accountId, tweetId }],
       baseUrl,
+      apiToken,
       targetEvent,
     },
     deps,

@@ -3,12 +3,16 @@ import {
   estimateTimestampFromSortIndex,
   extractAccountFromGraphQL,
   extractAccountFromInitialState,
+  hasBookmarksTimelinePayload,
   isBookmarksGraphQLUrl,
   isBookmarksPagePath,
   isPaginatedBookmarksUrl,
+  isPlayableVideoUrl,
+  isTweetEntityIncomplete,
   isViewerGraphQLUrl,
   parseBookmarksEntries,
   parseBookmarksResponse,
+  parseTweetFromRawGraphQL,
 } from '../graphqlParser';
 
 describe('graphqlParser', () => {
@@ -537,5 +541,318 @@ describe('graphqlParser', () => {
     expect(isBookmarksPagePath('/i/history/likes')).toBe(false);
     expect(isBookmarksPagePath('/i/history/likes/123')).toBe(false);
     expect(isBookmarksPagePath('/home')).toBe(false);
+  });
+
+  it('detects new X 2026 SSR and V2 GraphQL URLs and payloads', () => {
+    expect(isBookmarksGraphQLUrl('ssr://bookmarks')).toBe(true);
+    expect(isBookmarksGraphQLUrl('/graphql/abc123/bookmarksQuery?variables=%7B%7D')).toBe(true);
+    expect(isBookmarksGraphQLUrl('/graphql/abc123/CreateBookmark')).toBe(false);
+    expect(isViewerGraphQLUrl('ssr://viewer')).toBe(true);
+    expect(isViewerGraphQLUrl('/graphql/abc123/earlyActiveUserRequestQuery?variables=%7B%7D')).toBe(true);
+    expect(
+      hasBookmarksTimelinePayload({
+        data: { bookmark_timeline_v2: { timeline: { instructions: [] } } },
+      }),
+    ).toBe(true);
+    expect(
+      hasBookmarksTimelinePayload({
+        data: { viewer_v2: { bookmark_timeline: { timeline: { instructions: [] } } } },
+      }),
+    ).toBe(true);
+    expect(hasBookmarksTimelinePayload({ data: { home: {} } })).toBe(false);
+  });
+
+  it('parses X 2026 V2 GraphQL tweets (details, media_entities2, quoted_tweet_results, no legacy)', () => {
+    const payload = {
+      data: {
+        bookmark_timeline_v2: {
+          timeline: {
+            instructions: [
+              {
+                type: 'TimelineAddEntries',
+                entries: [
+                  {
+                    entryId: 'tweet-2135599673419366457',
+                    sortIndex: '2135599673419366457',
+                    content: {
+                      itemContent: {
+                        tweet_results: {
+                          result: {
+                            __typename: 'Tweet',
+                            rest_id: '2135599673419366457',
+                            core: {
+                              user_results: {
+                                result: {
+                                  rest_id: '9001',
+                                  core: {
+                                    screen_name: 'new_x_user',
+                                    name: 'New X User',
+                                  },
+                                  avatar: {
+                                    image_url: 'https://pbs.twimg.com/media/qm1.jpg',
+                                  },
+                                },
+                              },
+                            },
+                            details: {
+                              full_text: '新版Xスキーマのテスト投稿です',
+                              created_at_ms: 1798000000000,
+                            },
+                            media_entities2: [
+                              {
+                                type: 'photo',
+                                media_url_https: 'https://pbs.twimg.com/media/qm1.jpg',
+                                original_info: { width: 1200, height: 900 },
+                              },
+                            ],
+                            reply_to_user_results: {
+                              result: {
+                                rest_id: '9001',
+                                core: { screen_name: 'new_x_user', name: 'New X User' },
+                              },
+                            },
+                            quoted_tweet_results: {
+                              result: {
+                                __typename: 'Tweet',
+                                rest_id: '2135500000000000001',
+                                core: {
+                                  user_results: {
+                                    result: {
+                                      rest_id: '9002',
+                                      core: { screen_name: 'quoted_author', name: 'Quoted Author' },
+                                    },
+                                  },
+                                },
+                                details: {
+                                  full_text: '引用元の新スキーマ本文',
+                                  created_at_ms: 1797990000000,
+                                },
+                                media_entities2: [
+                                  {
+                                    type: 'photo',
+                                    media_url_https: 'https://pbs.twimg.com/media/qm1.jpg',
+                                    original_info: { width: 600, height: 600 },
+                                  },
+                                ],
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const tweets = parseBookmarksResponse(payload, 1798010000000);
+    expect(tweets).toHaveLength(1);
+    expect(tweets[0].id).toBe('2135599673419366457');
+    expect(tweets[0].author.handle).toBe('new_x_user');
+    expect(tweets[0].text).toBe('新版Xスキーマのテスト投稿です');
+    expect(tweets[0].createdAt).toBe(1798000000000);
+    expect(tweets[0].hasThread).toBe(true);
+    expect(tweets[0].media).toEqual([
+      {
+        index: 0,
+        type: 'photo',
+        url: 'https://pbs.twimg.com/media/qm1.jpg?name=orig',
+        thumbnailUrl: 'https://pbs.twimg.com/media/qm1.jpg',
+        width: 1200,
+        height: 900,
+      },
+    ]);
+    expect(tweets[0].quotedPost).toMatchObject({
+      id: '2135500000000000001',
+      authorHandle: 'quoted_author',
+      text: '引用元の新スキーマ本文',
+    });
+    expect(tweets[0].quotedPost?.media).toHaveLength(1);
+  });
+
+  it('parses instructions keyed by __typename with snake_case fields and falls back recursively without duplicating quotes', () => {
+    const typenamePayload = {
+      data: {
+        bookmark_timeline_v2: {
+          timeline: {
+            instructions: [
+              {
+                __typename: 'TimelineAddEntries',
+                entries: [
+                  {
+                    entry_id: 'tweet-2135600000000000010',
+                    sort_index: '2135600000000000010',
+                    content: {
+                      item_content: {
+                        tweet_results: {
+                          result: {
+                            __typename: 'Tweet',
+                            rest_id: '2135600000000000010',
+                            core: {
+                              user_results: {
+                                result: {
+                                  rest_id: '9100',
+                                  core: {
+                                    screen_name: 'relay_user',
+                                    name: 'Relay User',
+                                  },
+                                },
+                              },
+                            },
+                            details: {
+                              full_text: '__typename形式のブックマーク',
+                              created_at_ms: 1798020000000,
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const parsed = parseBookmarksEntries(typenamePayload, 1798030000000);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].tweet.id).toBe('2135600000000000010');
+    expect(parsed[0].sortIndex).toBe('2135600000000000010');
+
+    const relayFallbackPayload = {
+      data: {
+        bookmark_timeline_v2: {
+          edges: [
+            {
+              node: {
+                __typename: 'Tweet',
+                rest_id: '2135600000000000020',
+                core: {
+                  user_results: {
+                    result: {
+                      rest_id: '9200',
+                      core: { screen_name: 'edge_user', name: 'Edge User' },
+                    },
+                  },
+                },
+                details: {
+                  full_text: 'フォールバック抽出テスト',
+                  created_at_ms: 1798025000000,
+                },
+                quoted_tweet_results: {
+                  result: {
+                    __typename: 'Tweet',
+                    rest_id: '2135600000000000021',
+                    core: {
+                      user_results: {
+                        result: {
+                          rest_id: '9201',
+                          core: { screen_name: 'quote_only', name: 'Quote Only' },
+                        },
+                      },
+                    },
+                    details: {
+                      full_text: '引用元のみ（トップレベルに重複させない）',
+                      created_at_ms: 1798024000000,
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const fallbackTweets = parseBookmarksResponse(
+      relayFallbackPayload,
+      1798030000000,
+    );
+    expect(fallbackTweets).toHaveLength(1);
+    expect(fallbackTweets[0].id).toBe('2135600000000000020');
+    expect(fallbackTweets[0].quotedPost?.id).toBe('2135600000000000021');
+  });
+
+  it('parses single raw GraphQL tweets and distinguishes real video URLs from thumbnail posters', () => {
+    const rawTweetResultResponse = {
+      data: {
+        tweetResult: {
+          result: {
+            __typename: 'Tweet',
+            rest_id: '2199000000000000001',
+            core: {
+              user_results: {
+                result: {
+                  rest_id: '777001',
+                  core: { screen_name: 'video_author', name: 'Video Author' },
+                },
+              },
+            },
+            legacy: {
+              id_str: '2199000000000000001',
+              full_text: '動画つきポスト',
+              created_at: 'Fri Nov 06 09:46:16 +0000 2026',
+              extended_entities: {
+                media: [
+                  {
+                    type: 'video',
+                    media_url_https:
+                      'https://pbs.twimg.com/ext_tw_video_thumb/1/img/thumb.jpg',
+                    video_info: {
+                      duration_millis: 8000,
+                      variants: [
+                        {
+                          content_type: 'video/mp4',
+                          url: 'https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/640x360/low.mp4',
+                        },
+                        {
+                          content_type: 'video/mp4',
+                          url: 'https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/1280x720/hd.mp4',
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const parsed = parseTweetFromRawGraphQL(
+      rawTweetResultResponse,
+      '2199000000000000001',
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed!.media[0].type).toBe('video');
+    expect(parsed!.media[0].url).toBe(
+      'https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/1280x720/hd.mp4',
+    );
+    expect(isPlayableVideoUrl(parsed!.media[0].url)).toBe(true);
+    expect(isPlayableVideoUrl(parsed!.media[0].thumbnailUrl)).toBe(false);
+    expect(isPlayableVideoUrl('blob:https://x.com/abc')).toBe(false);
+    expect(isTweetEntityIncomplete(parsed!)).toBe(false);
+
+    // サムネのみの動画や仮アカウントIDのツイートは不完全と判定される
+    expect(
+      isTweetEntityIncomplete({
+        ...parsed!,
+        media: [
+          {
+            index: 0,
+            type: 'video',
+            url: '',
+            thumbnailUrl: 'https://pbs.twimg.com/ext_tw_video_thumb/1/img/thumb.jpg',
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });

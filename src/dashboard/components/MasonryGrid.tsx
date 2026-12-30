@@ -40,6 +40,7 @@ interface MasonryGridProps {
   onSelectTweet: (tweetId: string) => void;
   onSelectMedia: (tweetId: string, mediaIndex: number) => void;
   onToggleSelect: (tweetId: string) => void;
+  onToggleReviewed?: (item: MergedBookmarkItem) => void;
   onToggleVault: (item: MergedBookmarkItem) => void;
   onSendComiket?: (item: MergedBookmarkItem) => void;
   onDownloadTweet: (item: MergedBookmarkItem) => void;
@@ -148,6 +149,7 @@ export const MasonryGrid = memo(function MasonryGrid({
   onSelectTweet,
   onSelectMedia,
   onToggleSelect,
+  onToggleReviewed,
   onToggleVault,
   onSendComiket,
   onDownloadTweet,
@@ -348,6 +350,7 @@ export const MasonryGrid = memo(function MasonryGrid({
                   onSelectTweet={onSelectTweet}
                   onSelectMedia={onSelectMedia}
                   onToggleSelect={onToggleSelect}
+                  onToggleReviewed={onToggleReviewed}
                   onToggleVault={onToggleVault}
                   onSendComiket={onSendComiket}
                   onDownloadTweet={onDownloadTweet}
@@ -388,6 +391,7 @@ export const MasonryGrid = memo(function MasonryGrid({
                     onSelect={onSelectTweet}
                     onSelectMedia={onSelectMedia}
                     onToggleSelect={onToggleSelect}
+                    onToggleReviewed={onToggleReviewed}
                     onToggleVault={onToggleVault}
                     onSendComiket={onSendComiket}
                     onDownloadTweet={onDownloadTweet}
@@ -421,6 +425,7 @@ export const MasonryGrid = memo(function MasonryGrid({
                     onSelect={onSelectTweet}
                     onSelectMedia={onSelectMedia}
                     onToggleSelect={onToggleSelect}
+                    onToggleReviewed={onToggleReviewed}
                     onToggleVault={onToggleVault}
                     onSendComiket={onSendComiket}
                     onDownloadTweet={onDownloadTweet}
@@ -475,6 +480,7 @@ function MasonryColumns({
   onSelectTweet,
   onSelectMedia,
   onToggleSelect,
+  onToggleReviewed,
   onToggleVault,
   onSendComiket,
   onDownloadTweet,
@@ -503,6 +509,7 @@ function MasonryColumns({
   onSelectTweet: (tweetId: string) => void;
   onSelectMedia: (tweetId: string, mediaIndex: number) => void;
   onToggleSelect: (tweetId: string) => void;
+  onToggleReviewed?: (item: MergedBookmarkItem) => void;
   onToggleVault: (item: MergedBookmarkItem) => void;
   onSendComiket?: (item: MergedBookmarkItem) => void;
   onDownloadTweet: (item: MergedBookmarkItem) => void;
@@ -571,6 +578,7 @@ function MasonryColumns({
               onSelect={onSelectTweet}
               onSelectMedia={onSelectMedia}
               onToggleSelect={onToggleSelect}
+              onToggleReviewed={onToggleReviewed}
               onToggleVault={onToggleVault}
               onSendComiket={onSendComiket}
               onDownloadTweet={onDownloadTweet}

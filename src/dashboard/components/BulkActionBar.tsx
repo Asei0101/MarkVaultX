@@ -20,7 +20,15 @@ import {
 import { PRESET_COLORS } from '../../db/organization';
 import { COLOR_PICKER_ATTR, hasOpenColorPicker } from '../utils/modalStack';
 import { matchesOrgQuery } from '../utils/orgSearch';
+import type {
+  RecommendedFolder,
+  RecommendedTag,
+} from '../utils/orgRecommendations';
 import { TAG_SORT_OPTIONS } from '../utils/orgSort';
+import {
+  SmartRecommendationsStrip,
+  type SmartRecChipItem,
+} from './SmartRecommendationsStrip';
 import { ColorWheelPicker } from './ColorWheelPicker';
 import { OrgSearchInput } from './OrgSearchInput';
 import { Tooltip } from './Tooltip';
@@ -44,6 +52,8 @@ interface BulkActionBarProps {
   onChangeTagSortMode?: (mode: TagSortMode) => void;
   assignedFolderIds?: string[];
   assignedTagIds?: string[];
+  recommendedFolders?: RecommendedFolder[];
+  recommendedTags?: RecommendedTag[];
   progressText: string | null;
   isBusy: boolean;
   isZipping?: boolean;
@@ -118,6 +128,8 @@ interface BulkOrgMenuConfig {
     autoSendToComiket?: boolean;
     autoFolderIds?: string[];
   }>;
+  recommendedItems?: SmartRecChipItem[];
+  onApplyAllRecommended?: () => void;
   assignedIds: Set<string>;
   stripLeadingHash?: boolean;
   closeOnSelect?: boolean;
@@ -319,6 +331,16 @@ function BulkOrgMenuPopover({ config }: { config: BulkOrgMenuConfig }) {
           groupedMatchingItems ? 'max-h-60' : 'max-h-48'
         } space-y-2 overflow-y-auto rounded-lg border border-[#26262C]/80 bg-[#0A0A0C] p-2`}
       >
+        {!trimmed &&
+          config.recommendedItems &&
+          config.recommendedItems.length > 0 && (
+            <SmartRecommendationsStrip
+              title="おすすめ"
+              items={config.recommendedItems}
+              onApplyAll={config.onApplyAllRecommended}
+              compact
+            />
+          )}
         {groupedMatchingItems ? (
           <div className="space-y-2">
             {groupedMatchingItems.map((group) => (
@@ -406,6 +428,8 @@ export function BulkActionBar({
   onChangeTagSortMode,
   assignedFolderIds = [],
   assignedTagIds = [],
+  recommendedFolders = [],
+  recommendedTags = [],
   progressText,
   isBusy,
   isZipping = false,
@@ -587,6 +611,31 @@ export function BulkActionBar({
                     autoVaultMedia: f.autoVaultMedia,
                     autoSendToComiket: comiketEnabled && f.autoSendToComiket,
                   })),
+                  recommendedItems: recommendedFolders
+                    .filter((r) => !assignedFolderIds.includes(r.folder.id))
+                    .map(({ folder, tier, reason, detail, source }) => ({
+                      id: folder.id,
+                      kind: 'folder' as const,
+                      label: folder.name,
+                      color: folder.color,
+                      tier,
+                      reason,
+                      detail,
+                      source,
+                      autoVaultMedia: folder.autoVaultMedia,
+                      onClick: () => {
+                        onBulkAssignFolder(folder.id);
+                        setOpenMenu(null);
+                      },
+                    })),
+                  onApplyAllRecommended: () => {
+                    for (const r of recommendedFolders) {
+                      if (!assignedFolderIds.includes(r.folder.id)) {
+                        onBulkAssignFolder(r.folder.id);
+                      }
+                    }
+                    setOpenMenu(null);
+                  },
                   assignedIds: new Set(assignedFolderIds),
                   onAssign: onBulkAssignFolder,
                   onRemove: onBulkRemoveFolder,
@@ -655,6 +704,26 @@ export function BulkActionBar({
                   color: t.color,
                   autoFolderIds: t.autoFolderIds,
                 })),
+                recommendedItems: recommendedTags
+                  .filter((r) => !assignedTagIds.includes(r.tag.id))
+                  .map(({ tag, tier, reason, detail, source }) => ({
+                    id: tag.id,
+                    kind: 'tag' as const,
+                    label: `#${tag.name}`,
+                    color: tag.color,
+                    tier,
+                    reason,
+                    detail,
+                    source,
+                    onClick: () => onBulkAssignTag(tag.id),
+                  })),
+                onApplyAllRecommended: () => {
+                  for (const r of recommendedTags) {
+                    if (!assignedTagIds.includes(r.tag.id)) {
+                      onBulkAssignTag(r.tag.id);
+                    }
+                  }
+                },
                 assignedIds: new Set(assignedTagIds),
                 stripLeadingHash: true,
                 closeOnSelect: false,

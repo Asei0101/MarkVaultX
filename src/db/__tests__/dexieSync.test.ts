@@ -582,4 +582,96 @@ describe('dexieSync', () => {
       (await testDb.tags.get('tag-placeholder'))?.accountId,
     ).toBe(canonicalAcc.id);
   });
+
+  it('upgrades incomplete DOM fallback tweets with rich GraphQL data while refusing degraded overwrites', async () => {
+    const acc: Account = {
+      id: 'accEnrich',
+      handle: 'enrich_user',
+      name: 'Enrich User',
+      avatarUrl: '',
+      lastSyncedAt: 1000,
+    };
+
+    const domTweet: TweetEntity = {
+      id: '2118641103071273900',
+      url: 'https://x.com/artist/status/2118641103071273900',
+      author: {
+        id: 'handle:artist',
+        name: 'Artist',
+        handle: 'artist',
+        avatarUrl: '',
+      },
+      text: '省略された本文...',
+      media: [
+        {
+          index: 0,
+          type: 'video',
+          url: '',
+          thumbnailUrl: 'https://pbs.twimg.com/ext_tw_video_thumb/1/p.jpg',
+        },
+      ],
+      hasMedia: true,
+      hasThread: false,
+      createdAt: 1700000000000,
+      fetchedAt: 1000,
+    };
+
+    await upsertSyncedBookmarks(
+      { account: acc, tweets: [domTweet], syncedAt: 1000 },
+      testDb,
+    );
+
+    const richTweet: TweetEntity = {
+      ...domTweet,
+      author: {
+        id: '99887766',
+        name: 'Artist Real',
+        handle: 'artist',
+        avatarUrl: 'https://pbs.twimg.com/profile_images/real.jpg',
+      },
+      text: '省略されていない完全な長文ノートツイート本文です。詳細はこちら https://example.com',
+      media: [
+        {
+          index: 0,
+          type: 'video',
+          url: 'https://video.twimg.com/ext_tw_video/1/hd.mp4',
+          thumbnailUrl: 'https://pbs.twimg.com/ext_tw_video_thumb/1/p.jpg',
+          durationMs: 18500,
+        },
+        {
+          index: 1,
+          type: 'photo',
+          url: 'https://pbs.twimg.com/media/second.jpg?name=orig',
+          thumbnailUrl: 'https://pbs.twimg.com/media/second.jpg',
+        },
+      ],
+      fetchedAt: 2000,
+    };
+
+    await upsertSyncedBookmarks(
+      { account: acc, tweets: [richTweet], syncedAt: 2000 },
+      testDb,
+    );
+
+    const upgraded = await testDb.tweets.get(domTweet.id);
+    expect(upgraded?.author.id).toBe('99887766');
+    expect(upgraded?.text).toBe(richTweet.text);
+    expect(upgraded?.media).toHaveLength(2);
+    expect(upgraded?.media[0].url).toBe(
+      'https://video.twimg.com/ext_tw_video/1/hd.mp4',
+    );
+
+    // 後から再び不完全な DOM データが来ても劣化させない
+    await upsertSyncedBookmarks(
+      { account: acc, tweets: [domTweet], syncedAt: 3000 },
+      testDb,
+    );
+
+    const protectedTweet = await testDb.tweets.get(domTweet.id);
+    expect(protectedTweet?.text).toBe(richTweet.text);
+    expect(protectedTweet?.media).toHaveLength(2);
+    expect(protectedTweet?.media[0].url).toBe(
+      'https://video.twimg.com/ext_tw_video/1/hd.mp4',
+    );
+  });
 });

@@ -23,6 +23,7 @@ describe('settings', () => {
     ).toEqual([
       'detail',
       'download',
+      'reviewed',
       'vault',
       'comiket',
       'archive',
@@ -33,6 +34,7 @@ describe('settings', () => {
     expect(normalizeHoverActionOrder(undefined, ['open_x', 'hide'])).toEqual([
       'open_x',
       'hide',
+      'reviewed',
       'download',
       'vault',
       'comiket',
@@ -66,6 +68,8 @@ describe('settings', () => {
     expect(DEFAULT_APP_SETTINGS.reviewedScope).toBe('shared');
     expect(DEFAULT_APP_SETTINGS.deleteFromXOnRemove).toBe(false);
     expect(settings.deleteFromXOnRemove).toBe(false);
+    expect(DEFAULT_APP_SETTINGS.showBadgesOnX).toBe(true);
+    expect(settings.showBadgesOnX).toBe(true);
   });
 
   it('extracts and applies synced settings while preserving local folderSync', async () => {

@@ -4,6 +4,7 @@ import {
   Archive,
   BookOpen,
   Check,
+  CheckCircle2,
   Download,
   ExternalLink,
   EyeOff,
@@ -24,6 +25,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  clearAiSuggestionCache,
+  GEMINI_SUGGEST_MODELS,
+  normalizeLocalAiBaseUrl,
+  requestAiHostPermission,
+  testAiSuggestConnection,
+  type AiHealthCheckResult,
+} from '../../background/aiSuggest';
 import {
   checkComiketHealth,
   clearComiketExportFlags,
@@ -58,6 +67,7 @@ import type {
   CardHoverActionId,
   ColumnWidth,
   Folder,
+  LocalEmbeddingStatus,
   SwipeAction,
   Tag,
 } from '../../types';
@@ -85,6 +95,7 @@ const HOVER_ACTION_META: Record<
   CardHoverActionId,
   { label: string; icon: typeof Download }
 > = {
+  reviewed: { label: '整理済み', icon: CheckCircle2 },
   download: { label: 'DL', icon: Download },
   vault: { label: 'Vault', icon: Lock },
   comiket: { label: 'コミケ送信', icon: Ticket },
@@ -214,6 +225,9 @@ export function SettingsModal({
   const [comiketBaseUrlDraft, setComiketBaseUrlDraft] = useState(
     settings.comiketIntegration.baseUrl,
   );
+  const [comiketApiTokenDraft, setComiketApiTokenDraft] = useState(
+    settings.comiketIntegration.apiToken ?? '',
+  );
   const [comiketTargetEventDraft, setComiketTargetEventDraft] = useState(
     settings.comiketIntegration.defaultTargetEvent ?? '',
   );
@@ -227,6 +241,25 @@ export function SettingsModal({
   );
   const [storageBusy, setStorageBusy] = useState(false);
   const [clearThumbsConfirm, setClearThumbsConfirm] = useState(false);
+  const [aiApiKeyDraft, setAiApiKeyDraft] = useState(
+    settings.aiSuggest.geminiApiKey,
+  );
+  const [aiLocalUrlDraft, setAiLocalUrlDraft] = useState(
+    settings.aiSuggest.localBaseUrl,
+  );
+  const [aiLocalModelDraft, setAiLocalModelDraft] = useState(
+    settings.aiSuggest.localModel,
+  );
+  const [aiLocalKeyDraft, setAiLocalKeyDraft] = useState(
+    settings.aiSuggest.localApiKey ?? '',
+  );
+  const [aiTesting, setAiTesting] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<AiHealthCheckResult | null>(
+    null,
+  );
+  const [embeddingStatus, setEmbeddingStatus] =
+    useState<LocalEmbeddingStatus | null>(null);
+  const [embeddingBusy, setEmbeddingBusy] = useState(false);
 
   const loadStorageReport = async () => {
     setStorageBusy(true);
@@ -238,19 +271,50 @@ export function SettingsModal({
     }
   };
 
+  const loadEmbeddingStatus = async () => {
+    if (
+      typeof chrome === 'undefined' ||
+      !chrome.runtime?.id ||
+      !chrome.runtime.sendMessage
+    ) {
+      return;
+    }
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: 'EMBEDDING_GET_STATUS',
+      })) as { ok: boolean; status?: LocalEmbeddingStatus } | undefined;
+      if (res?.ok && res.status) {
+        setEmbeddingStatus(res.status);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setComiketResetConfirm(false);
     setClearThumbsConfirm(false);
     void loadStorageReport();
+    void loadEmbeddingStatus();
     setComiketBaseUrlDraft(settings.comiketIntegration.baseUrl);
+    setComiketApiTokenDraft(settings.comiketIntegration.apiToken ?? '');
     setComiketTargetEventDraft(
       settings.comiketIntegration.defaultTargetEvent ?? '',
     );
+    setAiApiKeyDraft(settings.aiSuggest.geminiApiKey);
+    setAiLocalUrlDraft(settings.aiSuggest.localBaseUrl);
+    setAiLocalModelDraft(settings.aiSuggest.localModel);
+    setAiLocalKeyDraft(settings.aiSuggest.localApiKey ?? '');
   }, [
     open,
     settings.comiketIntegration.baseUrl,
+    settings.comiketIntegration.apiToken,
     settings.comiketIntegration.defaultTargetEvent,
+    settings.aiSuggest.geminiApiKey,
+    settings.aiSuggest.localBaseUrl,
+    settings.aiSuggest.localModel,
+    settings.aiSuggest.localApiKey,
   ]);
 
   useEffect(() => {
@@ -771,6 +835,49 @@ export function SettingsModal({
                 </span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                void updateSettings({
+                  showBadgesOnX: !settings.showBadgesOnX,
+                })
+              }
+              className={`mt-2 flex w-full items-center justify-between rounded-xl border p-3 text-left transition ${
+                settings.showBadgesOnX
+                  ? 'border-[#3B82F6] bg-[#3B82F6]/15 shadow-sm'
+                  : 'border-[#26262C] bg-[#0A0A0C]/60 hover:border-[#3B82F6]/40'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                    settings.showBadgesOnX
+                      ? 'bg-[#3B82F6] text-white'
+                      : 'bg-[#141418] text-[#8E8E98]'
+                  }`}
+                >
+                  <TagIcon className="h-3.5 w-3.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-[#F4F4F6]">
+                    本家 X のポスト上にフォルダ・タグを表示
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#8E8E98]">
+                    X のタイムラインや詳細画面で、ブックマーク済みポストに整理済みフォルダ・タグを馴染むデザインで表示します（クリックで即編集可）。
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`ml-3 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border ${
+                  settings.showBadgesOnX
+                    ? 'border-[#3B82F6] bg-[#3B82F6] text-white'
+                    : 'border-[#26262C] text-transparent'
+                }`}
+              >
+                <Check className="h-3 w-3" />
+              </span>
+            </button>
           </section>
 
           {/* 2. ホバー時クイックボタン（D&D 並び替え＋クリック ON/OFF） */}
@@ -883,7 +990,7 @@ export function SettingsModal({
               <span className="text-[#F4F4F6]">
                 フォルダ・タグのデフォルト作成先
                 <span className="block text-[10px] text-[#8E8E98]">
-                  フォルダ／タグ一覧以外（詳細・スワイプ・一括操作）で新規作成した際の保存先を選びます
+                  新規作成時の保存先に加えて、「全アカウント共通」の場合は X 上のバッジ表示やクイック仕分けも他アカウントのブックマークと統合されます
                 </span>
               </span>
               <div className="flex items-center gap-1 rounded-lg border border-[#26262C] bg-[#141418] p-1">
@@ -1398,6 +1505,521 @@ export function SettingsModal({
             )}
           </section>
 
+          {/* 7.5. AI サジェスト連携（任意） */}
+          <section className="space-y-3 border-t border-[#26262C] pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wider text-[#8E8E98] uppercase">
+                <Sparkles className="h-3.5 w-3.5 text-purple-400" />
+                AI サジェスト連携（任意）
+              </h3>
+              {settings.aiSuggest.provider !== 'off' && aiTestResult?.ok && (
+                <span className="rounded-full border border-purple-400/40 bg-purple-500/15 px-2 py-0.5 text-[10px] font-semibold text-purple-200">
+                  接続確認済{aiTestResult.latencyMs ? ` (${aiTestResult.latencyMs}ms)` : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-3 rounded-xl border border-[#26262C] bg-[#0A0A0C]/70 p-3.5 text-xs">
+              <p className="text-[11px] leading-relaxed text-[#8E8E98]">
+                ローカル高速サジェストに加えて、ブラウザ内蔵AI（Chrome Gemini Nano / Edge Prompt API）、Gemini API、またはローカルLLM（Ollama / LM Studio 等）でポスト本文の意味理解を補強します。過去の類似分類例も自動でコンテキスト注入します。
+              </p>
+
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#26262C] bg-[#141418] p-1 sm:grid-cols-4">
+                {(
+                  [
+                    { id: 'off', label: 'OFF（ローカルのみ）' },
+                    { id: 'browser_builtin', label: 'ブラウザ内蔵AI' },
+                    { id: 'gemini', label: 'Gemini API' },
+                    { id: 'openai_compatible', label: 'ローカルLLM' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      clearAiSuggestionCache();
+                      setAiTestResult(null);
+                      void updateSettings({
+                        aiSuggest: {
+                          ...settings.aiSuggest,
+                          provider: opt.id,
+                        },
+                      });
+                    }}
+                    className={`rounded-md py-1.5 text-[11px] font-semibold transition ${
+                      settings.aiSuggest.provider === opt.id
+                        ? opt.id === 'off'
+                          ? 'bg-[#26262C] text-[#F4F4F6]'
+                          : 'bg-purple-600 text-white'
+                        : 'text-[#8E8E98] hover:text-[#F4F4F6]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {settings.aiSuggest.provider !== 'off' && (
+                <div className="space-y-3 border-t border-[#26262C] pt-3">
+                  {/* 実行タイミング */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#8E8E98]">
+                      AI分析の実行タイミング
+                    </span>
+                    <div className="flex items-center gap-1 rounded-lg border border-[#26262C] bg-[#141418] p-1">
+                      {(
+                        [
+                          { id: 'auto', label: '自動ハイブリッド（推奨）' },
+                          { id: 'manual', label: '手動ボタンのみ' },
+                        ] as const
+                      ).map((mode) => (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() =>
+                            void updateSettings({
+                              aiSuggest: {
+                                ...settings.aiSuggest,
+                                triggerMode: mode.id,
+                              },
+                            })
+                          }
+                          className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                            settings.aiSuggest.triggerMode === mode.id
+                              ? 'bg-[#3B82F6] text-white'
+                              : 'text-[#8E8E98] hover:text-[#F4F4F6]'
+                          }`}
+                        >
+                          {mode.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {settings.aiSuggest.provider === 'browser_builtin' ? (
+                    <div className="rounded-lg border border-[#26262C] bg-[#141418]/90 px-3 py-2.5 text-[11px] leading-relaxed text-[#A1A1AA]">
+                      Chrome / Edge に組み込まれたオンデバイス LLM（Prompt API / Gemini Nano 等）を使用します。APIキー不要・完全無料・端末外へデータ送信なしで動作します。下の「接続テスト」で利用可否を確認できます。
+                    </div>
+                  ) : settings.aiSuggest.provider === 'gemini' ? (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#8E8E98]">
+                          Gemini API キー
+                        </label>
+                        <input
+                          type="password"
+                          value={aiApiKeyDraft}
+                          onChange={(e) => setAiApiKeyDraft(e.target.value)}
+                          onBlur={() => {
+                            const trimmed = aiApiKeyDraft.trim();
+                            if (trimmed !== settings.aiSuggest.geminiApiKey) {
+                              clearAiSuggestionCache();
+                              void updateSettings({
+                                aiSuggest: {
+                                  ...settings.aiSuggest,
+                                  geminiApiKey: trimmed,
+                                },
+                              });
+                            }
+                          }}
+                          placeholder="AIza..."
+                          className="w-full rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 text-xs text-[#F4F4F6] placeholder-[#6B6B76] outline-none focus:border-purple-400"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#8E8E98]">
+                          使用モデル
+                        </label>
+                        <select
+                          value={settings.aiSuggest.geminiModel}
+                          onChange={(e) => {
+                            clearAiSuggestionCache();
+                            void updateSettings({
+                              aiSuggest: {
+                                ...settings.aiSuggest,
+                                geminiModel: e.target.value,
+                              },
+                            });
+                          }}
+                          className="w-full rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 text-xs text-[#F4F4F6] outline-none focus:border-purple-400"
+                        >
+                          {GEMINI_SUGGEST_MODELS.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-medium text-[#8E8E98]">
+                            エンドポイント URL（OpenAI互換）
+                          </label>
+                          <input
+                            type="text"
+                            value={aiLocalUrlDraft}
+                            onChange={(e) => setAiLocalUrlDraft(e.target.value)}
+                            onBlur={() => {
+                              const normalized =
+                                normalizeLocalAiBaseUrl(aiLocalUrlDraft);
+                              setAiLocalUrlDraft(normalized);
+                              if (
+                                normalized !== settings.aiSuggest.localBaseUrl
+                              ) {
+                                clearAiSuggestionCache();
+                                void updateSettings({
+                                  aiSuggest: {
+                                    ...settings.aiSuggest,
+                                    localBaseUrl: normalized,
+                                  },
+                                });
+                              }
+                            }}
+                            placeholder="http://localhost:11434/v1"
+                            className="w-full rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 text-xs text-[#F4F4F6] placeholder-[#6B6B76] outline-none focus:border-purple-400"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-medium text-[#8E8E98]">
+                            モデル名（Ollama / LM Studio）
+                          </label>
+                          <input
+                            type="text"
+                            value={aiLocalModelDraft}
+                            onChange={(e) =>
+                              setAiLocalModelDraft(e.target.value)
+                            }
+                            onBlur={() => {
+                              const trimmed = aiLocalModelDraft.trim();
+                              if (trimmed !== settings.aiSuggest.localModel) {
+                                clearAiSuggestionCache();
+                                void updateSettings({
+                                  aiSuggest: {
+                                    ...settings.aiSuggest,
+                                    localModel: trimmed,
+                                  },
+                                });
+                              }
+                            }}
+                            placeholder="例: gemma3:4b, qwen2.5:7b"
+                            className="w-full rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 text-xs text-[#F4F4F6] placeholder-[#6B6B76] outline-none focus:border-purple-400"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#8E8E98]">
+                          API キー（必要なサーバーのみ・任意）
+                        </label>
+                        <input
+                          type="password"
+                          value={aiLocalKeyDraft}
+                          onChange={(e) => setAiLocalKeyDraft(e.target.value)}
+                          onBlur={() => {
+                            const trimmed = aiLocalKeyDraft.trim();
+                            if (
+                              trimmed !== (settings.aiSuggest.localApiKey ?? '')
+                            ) {
+                              void updateSettings({
+                                aiSuggest: {
+                                  ...settings.aiSuggest,
+                                  localApiKey: trimmed,
+                                },
+                              });
+                            }
+                          }}
+                          placeholder="通常は空欄のままでOK"
+                          className="w-full rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 text-xs text-[#F4F4F6] placeholder-[#6B6B76] outline-none focus:border-purple-400"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] text-[#8E8E98]">
+                      ※ 結果はポストごとにキャッシュされ、無駄な再送信を抑えます
+                    </span>
+                    <button
+                      type="button"
+                      disabled={aiTesting}
+                      onClick={() => {
+                        void (async () => {
+                          setAiTesting(true);
+                          try {
+                            const draftConfig = {
+                              ...settings.aiSuggest,
+                              geminiApiKey: aiApiKeyDraft.trim(),
+                              localBaseUrl:
+                                normalizeLocalAiBaseUrl(aiLocalUrlDraft),
+                              localModel: aiLocalModelDraft.trim(),
+                              localApiKey: aiLocalKeyDraft.trim(),
+                            };
+                            setAiLocalUrlDraft(draftConfig.localBaseUrl);
+                            const granted =
+                              await requestAiHostPermission(draftConfig);
+                            if (!granted) {
+                              setAiTestResult({
+                                ok: false,
+                                provider: draftConfig.provider,
+                                error: 'ホスト接続権限が許可されませんでした',
+                              });
+                              return;
+                            }
+                            await updateSettings({ aiSuggest: draftConfig });
+                            let res: AiHealthCheckResult | null = null;
+                            if (
+                              typeof chrome !== 'undefined' &&
+                              chrome.runtime?.id &&
+                              chrome.runtime.sendMessage
+                            ) {
+                              res = (await chrome.runtime.sendMessage({
+                                type: 'AI_SUGGEST_HEALTH_CHECK',
+                                aiSuggest: draftConfig,
+                              })) as AiHealthCheckResult | null;
+                            }
+                            if (!res) {
+                              res = await testAiSuggestConnection(draftConfig);
+                            }
+                            setAiTestResult(res);
+                          } finally {
+                            setAiTesting(false);
+                          }
+                        })();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-purple-400/50 bg-purple-500/15 px-3 py-1.5 text-xs font-medium text-purple-200 transition hover:bg-purple-500/25 disabled:opacity-50"
+                    >
+                      {aiTesting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      接続テスト
+                    </button>
+                  </div>
+
+                  {aiTestResult && (
+                    <div
+                      className={`space-y-1.5 rounded-lg border px-3 py-2 text-[11px] ${
+                        aiTestResult.ok
+                          ? 'border-purple-400/40 bg-purple-500/10 text-purple-200'
+                          : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                      }`}
+                    >
+                      <div>
+                        {aiTestResult.ok
+                          ? `接続成功${aiTestResult.model ? ` (モデル: ${aiTestResult.model})` : ''}${aiTestResult.latencyMs ? ` · ${aiTestResult.latencyMs}ms` : ''}`
+                          : `接続できませんでした: ${aiTestResult.error ?? 'エラー'}`}
+                      </div>
+                      {aiTestResult.availableModels &&
+                        aiTestResult.availableModels.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            <span className="text-[10px] text-[#A1A1AA]">
+                              検出モデル（クリックで設定）:
+                            </span>
+                            {aiTestResult.availableModels
+                              .slice(0, 8)
+                              .map((m) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => {
+                                    setAiLocalModelDraft(m);
+                                    clearAiSuggestionCache();
+                                    void updateSettings({
+                                      aiSuggest: {
+                                        ...settings.aiSuggest,
+                                        localModel: m,
+                                      },
+                                    });
+                                  }}
+                                  className="rounded border border-purple-400/35 bg-[#141418] px-1.5 py-0.5 text-[10px] text-purple-200 hover:border-purple-300"
+                                >
+                                  {m}
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 7.6. ローカル意味検索・埋め込みモデル（ruri-v3-30m / 任意） */}
+          <section className="space-y-3 border-t border-[#26262C] pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wider text-[#8E8E98] uppercase">
+                <HardDrive className="h-3.5 w-3.5 text-cyan-400" />
+                ローカル意味検索エンジン（ruri-v3-30m・任意）
+              </h3>
+              {settings.localEmbedding.enabled && embeddingStatus && (
+                <span className="rounded-full border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
+                  {embeddingStatus.indexing
+                    ? 'インデックス作成中...'
+                    : `${embeddingStatus.indexedTweets} / ${embeddingStatus.totalTweets} 件済`}
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-3 rounded-xl border border-[#26262C] bg-[#0A0A0C]/70 p-3.5 text-xs">
+              <label className="flex cursor-pointer items-center justify-between gap-2">
+                <span>
+                  <span className="font-medium text-[#F4F4F6]">
+                    日本語埋め込みモデル（ruri-v3-30m INT8）を有効にする
+                  </span>
+                  <span className="mt-0.5 block text-[10px] leading-relaxed text-[#8E8E98]">
+                    初回のみ約38MBのモデルを取得し、ブラウザ内の Offscreen Document（WebGPU/WASM）で完全ローカル推論します。意味が近い過去ブックマークからタグ・フォルダ候補を補強します。
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.localEmbedding.enabled}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    void updateSettings({
+                      localEmbedding: {
+                        ...settings.localEmbedding,
+                        enabled,
+                      },
+                    }).then(() => loadEmbeddingStatus());
+                  }}
+                  className="h-4 w-4 accent-cyan-500"
+                />
+              </label>
+
+              {settings.localEmbedding.enabled && (
+                <div className="space-y-3 border-t border-[#26262C] pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#8E8E98]">
+                      量子化モード
+                    </span>
+                    <div className="flex items-center gap-1 rounded-lg border border-[#26262C] bg-[#141418] p-1">
+                      {(
+                        [
+                          { id: 'q8', label: 'INT8（推奨・軽量）' },
+                          { id: 'fp32', label: 'FP32（高精度）' },
+                        ] as const
+                      ).map((q) => (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() =>
+                            void updateSettings({
+                              localEmbedding: {
+                                ...settings.localEmbedding,
+                                quantization: q.id,
+                              },
+                            })
+                          }
+                          className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                            settings.localEmbedding.quantization === q.id
+                              ? 'bg-cyan-600 text-white'
+                              : 'text-[#8E8E98] hover:text-[#F4F4F6]'
+                          }`}
+                        >
+                          {q.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {embeddingStatus && (
+                    <div className="grid grid-cols-3 gap-2 rounded-lg border border-[#26262C] bg-[#141418] p-2.5 text-[11px]">
+                      <div>
+                        <div className="text-[10px] text-[#8E8E98]">推論バックエンド</div>
+                        <div className="font-semibold text-[#F4F4F6]">
+                          {embeddingStatus.backend === 'webgpu'
+                            ? 'WebGPU'
+                            : embeddingStatus.backend === 'wasm'
+                              ? 'WASM (CPU)'
+                              : '待機中'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-[#8E8E98]">ツイート</div>
+                        <div className="font-semibold text-[#F4F4F6]">
+                          {embeddingStatus.indexedTweets} / {embeddingStatus.totalTweets}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-[#8E8E98]">フォルダ/タグ</div>
+                        <div className="font-semibold text-[#F4F4F6]">
+                          {embeddingStatus.indexedEntities} 件
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {embeddingStatus?.lastError && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                      エラー: {embeddingStatus.lastError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={embeddingBusy || embeddingStatus?.indexing}
+                      onClick={() => {
+                        void (async () => {
+                          setEmbeddingBusy(true);
+                          try {
+                            const res = (await chrome.runtime.sendMessage({
+                              type: 'EMBEDDING_INDEX_ALL',
+                              forceReindex: false,
+                            })) as { ok: boolean; status?: LocalEmbeddingStatus } | undefined;
+                            if (res?.ok && res.status) {
+                              setEmbeddingStatus(res.status);
+                            }
+                          } finally {
+                            setEmbeddingBusy(false);
+                          }
+                        })();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/50 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+                    >
+                      {embeddingBusy || embeddingStatus?.indexing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      未登録分をインデックス作成
+                    </button>
+                    <button
+                      type="button"
+                      disabled={embeddingBusy || embeddingStatus?.indexing}
+                      onClick={() => {
+                        void (async () => {
+                          setEmbeddingBusy(true);
+                          try {
+                            const res = (await chrome.runtime.sendMessage({
+                              type: 'EMBEDDING_CLEAR',
+                            })) as { ok: boolean; status?: LocalEmbeddingStatus } | undefined;
+                            if (res?.ok && res.status) {
+                              setEmbeddingStatus(res.status);
+                            }
+                          } finally {
+                            setEmbeddingBusy(false);
+                          }
+                        })();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#26262C] bg-[#141418] px-3 py-1.5 text-xs font-medium text-[#A1A1AA] transition hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      インデックス消去
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
           {/* 8. 外部連携（Comiket Planner） */}
           <section className="space-y-3 border-t border-[#26262C] pt-4">
             <div className="flex items-center justify-between gap-2">
@@ -1443,17 +2065,21 @@ export function SettingsModal({
                       const base = normalizeComiketBaseUrl(comiketBaseUrlDraft);
                       const granted = await requestComiketHostPermission(base);
                       if (!granted) {
-                        onNotify?.('ローカルホストへの接続権限が許可されませんでした');
+                        onNotify?.('指定URLへの接続権限が許可されませんでした');
                         return;
                       }
+                      const trimmedToken = comiketApiTokenDraft.trim();
                       await updateSettings({
                         comiketIntegration: {
                           ...settings.comiketIntegration,
                           enabled: true,
                           baseUrl: base,
+                          apiToken: trimmedToken,
                         },
                       });
-                      const health = await checkComiketHealth(base);
+                      const health = await checkComiketHealth(base, {
+                        apiToken: trimmedToken,
+                      });
                       setComiketTestResult(health);
                       onComiketHealthChange?.(health);
                     })();
@@ -1486,7 +2112,7 @@ export function SettingsModal({
                             });
                           }
                         }}
-                        placeholder="http://localhost:3456"
+                        placeholder="https://comiket-planner-production.up.railway.app または http://localhost:3456"
                         className="w-full rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 text-xs text-[#F4F4F6] placeholder-[#6B6B76] outline-none focus:border-[#3B82F6]"
                       />
                     </div>
@@ -1519,6 +2145,33 @@ export function SettingsModal({
                         className="w-full rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 text-xs text-[#F4F4F6] placeholder-[#6B6B76] outline-none focus:border-[#3B82F6]"
                       />
                     </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-medium text-[#8E8E98]">
+                      外部連携トークン（クラウド版用・任意）
+                    </label>
+                    <input
+                      type="password"
+                      value={comiketApiTokenDraft}
+                      onChange={(e) => setComiketApiTokenDraft(e.target.value)}
+                      onBlur={() => {
+                        const trimmed = comiketApiTokenDraft.trim();
+                        if (trimmed !== (settings.comiketIntegration.apiToken ?? '')) {
+                          void updateSettings({
+                            comiketIntegration: {
+                              ...settings.comiketIntegration,
+                              apiToken: trimmed,
+                            },
+                          });
+                        }
+                      }}
+                      placeholder="cpk_...（Comiket Planner のアカウントメニュー → 外部連携トークンで発行）"
+                      className="w-full rounded-lg border border-[#26262C] bg-[#141418] px-2.5 py-1.5 font-mono text-xs text-[#F4F4F6] placeholder-[#6B6B76] outline-none focus:border-[#3B82F6]"
+                    />
+                    <p className="text-[10px] text-[#8E8E98]">
+                      クラウド版（共有モード）へ送信する際の認証に使います（同じブラウザでログイン済みなら空欄でも動作する場合があります）。同期JSONには出力されません。
+                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1561,15 +2214,22 @@ export function SettingsModal({
                               onComiketHealthChange?.(fail);
                               return;
                             }
-                            if (base !== settings.comiketIntegration.baseUrl) {
+                            const trimmedToken = comiketApiTokenDraft.trim();
+                            if (
+                              base !== settings.comiketIntegration.baseUrl ||
+                              trimmedToken !== (settings.comiketIntegration.apiToken ?? '')
+                            ) {
                               await updateSettings({
                                 comiketIntegration: {
                                   ...settings.comiketIntegration,
                                   baseUrl: base,
+                                  apiToken: trimmedToken,
                                 },
                               });
                             }
-                            const res = await checkComiketHealth(base);
+                            const res = await checkComiketHealth(base, {
+                              apiToken: trimmedToken,
+                            });
                             setComiketTestResult(res);
                             onComiketHealthChange?.(res);
                           } finally {
@@ -1597,7 +2257,7 @@ export function SettingsModal({
                       }`}
                     >
                       {comiketTestResult.ok
-                        ? `接続成功: ${comiketTestResult.app || 'comiket-planner'} ${comiketTestResult.version ? `v${comiketTestResult.version}` : ''} / アクティブイベント: ${comiketTestResult.activeEvent || '未設定'}`
+                        ? `接続成功: ${comiketTestResult.app || 'comiket-planner'} ${comiketTestResult.version ? `v${comiketTestResult.version}` : ''} / アクティブイベント: ${comiketTestResult.activeEvent || '未設定'}${comiketTestResult.userDisplayName ? ` / 認証済: ${comiketTestResult.userDisplayName}` : ''}`
                         : `接続できませんでした: ${comiketTestResult.error || 'サーバー未起動'}`}
                     </div>
                   )}

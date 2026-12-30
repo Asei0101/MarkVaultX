@@ -1,8 +1,10 @@
 import Dexie, { type Table } from 'dexie';
+import { isPlayableVideoUrl } from '../content/graphqlParser';
 import {
   SHARED_ACCOUNT_ID,
   type Account,
   type AccountBookmark,
+  type EntityEmbeddingRecord,
   type Folder,
   type MediaVaultMeta,
   type SmartFolder,
@@ -11,6 +13,7 @@ import {
   type Tag,
   type ThumbnailCache,
   type TombstoneKind,
+  type TweetEmbeddingRecord,
   type TweetEntity,
 } from '../types';
 
@@ -39,6 +42,8 @@ export class MarkVaultDB extends Dexie {
   mediaVaultMeta!: Table<MediaVaultMeta, string>;
   syncState!: Table<SyncStateRecord, string>;
   syncTombstones!: Table<SyncTombstone, string>;
+  tweetEmbeddings!: Table<TweetEmbeddingRecord, string>;
+  entityEmbeddings!: Table<EntityEmbeddingRecord, string>;
 
   constructor(name = 'MarkVaultXDB') {
     super(name);
@@ -181,6 +186,21 @@ export class MarkVaultDB extends Dexie {
           }
         }
       });
+    this.version(5).stores({    
+      accounts: 'id, handle, lastSyncedAt',
+      tweets: 'id, author.handle, createdAt, fetchedAt, hasMedia',
+      accountBookmarks:
+        '[accountId+tweetId], accountId, tweetId, bookmarkedAt, status, isReviewed, *folderIds, *tagIds, updatedAt',
+      folders: 'id, accountId, order, [accountId+order]',
+      tags: 'id, accountId, [accountId+name]',
+      smartFolders: 'id, accountId',
+      thumbnailCache: 'key, tweetId, cachedAt',
+      mediaVaultMeta: 'key, tweetId, savedAt',
+      syncState: 'key',
+      syncTombstones: 'key, kind, deletedAt',
+      tweetEmbeddings: 'tweetId, modelId, updatedAt',
+      entityEmbeddings: 'key, kind, entityId, modelId, updatedAt',
+    });
   }
 }
 
@@ -218,12 +238,18 @@ function mergeQuotedPost(
 function mergeTweetMedia(
   existingMedia: TweetEntity['media'],
   incomingMedia: TweetEntity['media'],
+  incomingLooksDegraded: boolean,
 ): TweetEntity['media'] {
   if (incomingMedia.length === 0) {
     return existingMedia;
   }
   if (existingMedia.length === 0) {
     return incomingMedia;
+  }
+
+  // DOMフォールバック等の簡易データで、既存の複数枚メディアや実動画MP4を劣化させない
+  if (incomingLooksDegraded && incomingMedia.length < existingMedia.length) {
+    return existingMedia;
   }
 
   const existingByIndex = new Map(existingMedia.map((m) => [m.index, m]));
@@ -235,8 +261,8 @@ function mergeTweetMedia(
       prev.type === 'video' || prev.type === 'animated_gif';
     const incIsVideo =
       inc.type === 'video' || inc.type === 'animated_gif';
-    const prevHasMp4 = prevIsVideo && /\.mp4(?:\?|$)/i.test(prev.url);
-    const incHasMp4 = incIsVideo && /\.mp4(?:\?|$)/i.test(inc.url);
+    const prevHasMp4 = prevIsVideo && isPlayableVideoUrl(prev.url);
+    const incHasMp4 = incIsVideo && isPlayableVideoUrl(inc.url);
 
     if (prevHasMp4 && !incHasMp4 && incomingMedia.length <= existingMedia.length) {
       return {
@@ -248,8 +274,20 @@ function mergeTweetMedia(
       };
     }
 
+    // 既存がDOMフォールバック由来の画像・サムネのみ動画で、新規に本物のMP4が来た場合は確実に昇格
+    if (incHasMp4) {
+      return {
+        ...inc,
+        thumbnailUrl: inc.thumbnailUrl || prev.thumbnailUrl,
+        width: inc.width ?? prev.width,
+        height: inc.height ?? prev.height,
+        durationMs: inc.durationMs ?? prev.durationMs,
+      };
+    }
+
     return {
       ...inc,
+      url: inc.url || prev.url,
       thumbnailUrl: inc.thumbnailUrl || prev.thumbnailUrl,
       width: inc.width ?? prev.width,
       height: inc.height ?? prev.height,
@@ -273,6 +311,15 @@ export function mergeTweetEntity(
   if (!existing) {
     return normalizedIncoming;
   }
+
+  const incomingIsDegraded =
+    isPlaceholderUserId(normalizedIncoming.author.id) ||
+    !normalizedIncoming.author.handle ||
+    normalizedIncoming.author.handle === 'unknown';
+  const existingIsRich =
+    !isPlaceholderUserId(existing.author.id) &&
+    Boolean(existing.author.handle) &&
+    existing.author.handle !== 'unknown';
 
   const incomingAuthorId = normalizedIncoming.author.id;
   const authorId = !isPlaceholderUserId(incomingAuthorId)
@@ -300,12 +347,23 @@ export function mergeTweetEntity(
       ? normalizedIncoming.url
       : existing.url || normalizedIncoming.url;
 
+  const incomingText = normalizedIncoming.text.trim();
+  const existingText = existing.text.trim();
+  // DOMフォールバック等の簡易データが既存の長い完全本文（note_tweet等）を短縮上書きしないよう保護
   const text =
-    normalizedIncoming.text.trim().length > 0
-      ? normalizedIncoming.text
-      : existing.text;
+    incomingText.length === 0
+      ? existing.text
+      : incomingIsDegraded &&
+          existingIsRich &&
+          existingText.length > incomingText.length
+        ? existing.text
+        : normalizedIncoming.text;
 
-  const media = mergeTweetMedia(existing.media, normalizedIncoming.media);
+  const media = mergeTweetMedia(
+    existing.media,
+    normalizedIncoming.media,
+    incomingIsDegraded && existingIsRich,
+  );
   const quotedPost = mergeQuotedPost(
     existing.quotedPost,
     normalizedIncoming.quotedPost,
@@ -488,6 +546,34 @@ export async function migrateHandlePlaceholderAccount(
   return migratedCount;
 }
 
+function isPlaceholderAccountName(
+  name: string | undefined,
+  id: string,
+): boolean {
+  const trimmed = (name || '').trim();
+  if (!trimmed) return true;
+  if (trimmed === id) return true;
+  return /^User \d+$/i.test(trimmed);
+}
+
+function pickBestAccountName(
+  preferredName: string | undefined,
+  fallbackName: string | undefined,
+  handle: string | undefined,
+  id: string,
+): string {
+  if (!isPlaceholderAccountName(preferredName, id)) {
+    return preferredName!.trim();
+  }
+  if (!isPlaceholderAccountName(fallbackName, id)) {
+    return fallbackName!.trim();
+  }
+  if (handle && handle.trim().length > 0 && handle.trim() !== id) {
+    return handle.trim();
+  }
+  return (preferredName || fallbackName || id).trim();
+}
+
 export async function resolveCanonicalAccount(
   account: Account,
   database: MarkVaultDB = db,
@@ -511,7 +597,12 @@ export async function resolveCanonicalAccount(
         ...account,
         id: matched.id,
         handle: account.handle || matched.handle,
-        name: account.name || matched.name,
+        name: pickBestAccountName(
+          account.name,
+          matched.name,
+          account.handle || matched.handle,
+          matched.id,
+        ),
         avatarUrl: account.avatarUrl || matched.avatarUrl,
       }
     : account;
@@ -523,11 +614,16 @@ export async function upsertAccountInfo(
 ): Promise<Account> {
   const canonical = await resolveCanonicalAccount(account, database);
   const existing = await database.accounts.get(canonical.id);
+  const resolvedHandle = canonical.handle || existing?.handle || canonical.id;
   const saved: Account = {
     id: canonical.id,
-    handle: canonical.handle || existing?.handle || canonical.id,
-    name:
-      canonical.name || existing?.name || canonical.handle || canonical.id,
+    handle: resolvedHandle,
+    name: pickBestAccountName(
+      canonical.name,
+      existing?.name,
+      resolvedHandle,
+      canonical.id,
+    ),
     avatarUrl: canonical.avatarUrl || existing?.avatarUrl || '',
     lastSyncedAt: Math.max(
       canonical.lastSyncedAt || 0,

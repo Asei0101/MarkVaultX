@@ -66,6 +66,7 @@ interface AuthorsViewProps {
   onSelectTweet: (tweetId: string) => void;
   onSelectMedia: (tweetId: string, mediaIndex: number) => void;
   onToggleSelect: (tweetId: string) => void;
+  onToggleReviewed?: (item: MergedBookmarkItem) => void;
   onToggleVault: (item: MergedBookmarkItem) => void;
   onSendComiket?: (item: MergedBookmarkItem) => void;
   onDownloadTweet: (item: MergedBookmarkItem) => void;
@@ -473,6 +474,7 @@ export function AuthorsView({
   onSelectTweet,
   onSelectMedia,
   onToggleSelect,
+  onToggleReviewed,
   onToggleVault,
   onSendComiket,
   onDownloadTweet,
@@ -950,6 +952,7 @@ export function AuthorsView({
                 onSelectTweet={onSelectTweet}
                 onSelectMedia={onSelectMedia}
                 onToggleSelect={onToggleSelect}
+                onToggleReviewed={onToggleReviewed}
                 onToggleVault={onToggleVault}
                 onSendComiket={onSendComiket}
                 onDownloadTweet={onDownloadTweet}

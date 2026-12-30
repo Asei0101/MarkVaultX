@@ -76,6 +76,7 @@ export interface Folder {
   name: string;
   color: string;
   icon?: string;
+  keywords?: string[]; // サジェスト精度向上用の関連キーワード・エイリアス
   autoVaultMedia: boolean; // true時、分類されたポストのメディアを自動でMedia Vaultへ保存
   autoSendToComiket: boolean; // true時、分類されたポストをバックグラウンドでコミケツールへ自動送信
   order: number;
@@ -90,6 +91,7 @@ export interface Tag {
   accountId: string;
   name: string;
   color: string;
+  keywords?: string[]; // サジェスト精度向上用の関連キーワード・エイリアス
   autoFolderIds?: string[]; // このタグを付与したとき自動的に追加するフォルダID一覧
   order?: number;
   createdAt: number;
@@ -158,6 +160,7 @@ export type SwipeAction =
   | { type: 'hide' };
 
 export type CardHoverActionId =
+  | 'reviewed'
   | 'download'
   | 'vault'
   | 'comiket'
@@ -207,11 +210,68 @@ export interface SyncTombstone {
   deletedAt: number;
 }
 
+export type AiSuggestProvider =
+  | 'off'
+  | 'browser_builtin'
+  | 'gemini'
+  | 'openai_compatible';
+
+export type AiSuggestTriggerMode = 'auto' | 'manual';
+
+export interface AiSuggestSettings {
+  provider: AiSuggestProvider;
+  triggerMode: AiSuggestTriggerMode;
+  geminiApiKey: string;
+  geminiModel: string; // デフォルト: "gemini-3.5-flash-lite"
+  localBaseUrl: string; // デフォルト: "http://localhost:11434/v1"
+  localModel: string; // 例: "gemma3:4b", "qwen2.5:7b"
+  localApiKey?: string;
+}
+
+export interface LocalEmbeddingSettings {
+  enabled: boolean;
+  modelId: string; // デフォルト: "onnx-community/ruri-v3-30m-ONNX"
+  quantization: 'q8' | 'fp32';
+}
+
+export interface TweetEmbeddingRecord {
+  tweetId: string;
+  modelId: string;
+  dim: number;
+  textHash: string;
+  vector: Int8Array;
+  updatedAt: number;
+}
+
+export interface EntityEmbeddingRecord {
+  key: string; // "folder:<id>" or "tag:<id>"
+  kind: 'folder' | 'tag';
+  entityId: string;
+  modelId: string;
+  dim: number;
+  textHash: string;
+  vector: Int8Array;
+  updatedAt: number;
+}
+
+export interface LocalEmbeddingStatus {
+  enabled: boolean;
+  modelId: string;
+  modelReady: boolean;
+  indexing: boolean;
+  indexedTweets: number;
+  totalTweets: number;
+  indexedEntities: number;
+  backend?: 'webgpu' | 'wasm' | 'uninitialized';
+  lastError?: string;
+}
+
 // 9. UI・動作設定（chrome.storage.local）
 export interface AppSettings {
   cardBadgeDisplayMode: 'hover' | 'tags_only' | 'folders_only' | 'both';
   cardAlwaysShowMeta: boolean;
   cardAlwaysShowVaultBadge: boolean;
+  showBadgesOnX: boolean;
   cardHoverActions: CardHoverActionId[];
   cardHoverActionOrder: CardHoverActionId[];
   showCardSelectCheckboxOnHover: boolean;
@@ -240,9 +300,12 @@ export interface AppSettings {
   comiketIntegration: {
     enabled: boolean;
     baseUrl: string; // デフォルト: "http://localhost:3456"
+    apiToken?: string; // クラウド版（AUTH_MODE=passcode）用の外部連携トークン（任意）
     defaultTargetEvent?: string; // 空欄時は /api/health の activeEvent を使用
     showSentBadgeOnCard: boolean;
   };
+  aiSuggest: AiSuggestSettings;
+  localEmbedding: LocalEmbeddingSettings;
 }
 
 // --- アプリ内 UI・メッセージング用型定義 ---
@@ -340,6 +403,12 @@ export type ExtensionMessage =
       type: 'QUICK_BOOKMARK_INIT';
       account: Account;
       tweet: TweetEntity;
+      bumpOnExisting?: boolean;
+    }
+  | {
+      type: 'QUICK_ENRICH_TWEET';
+      accountId: string;
+      tweet: TweetEntity;
     }
   | {
       type: 'QUICK_ORGANIZE_TOGGLE_FOLDER';
@@ -369,6 +438,23 @@ export type ExtensionMessage =
       isReviewed: boolean;
     }
   | {
+      type: 'QUICK_ORGANIZE_APPLY_RECOMMENDED';
+      accountId: string;
+      tweetId: string;
+      folderIds: string[];
+      tagIds: string[];
+    }
+  | {
+      type: 'QUICK_ORGANIZE_AI_SUGGEST';
+      accountId: string;
+      tweetId: string;
+      forceRefresh?: boolean;
+    }
+  | {
+      type: 'AI_SUGGEST_HEALTH_CHECK';
+      aiSuggest: AiSuggestSettings;
+    }
+  | {
       type: 'QUICK_CHECK_BOOKMARK_EXISTS';
       account: Account;
       tweetId: string;
@@ -377,8 +463,57 @@ export type ExtensionMessage =
       type: 'QUICK_REMOVE_BOOKMARK';
       accountId: string;
       tweetId: string;
-      mode: 'trash' | 'permanent';
+      mode: 'trash' | 'permanent' | 'restore';
+    }
+  | {
+      type: 'GET_TWEET_BADGES_BATCH';
+      account?: Account | null;
+      tweetIds: string[];
+    }
+  | {
+      type: 'EMBEDDING_GET_STATUS';
+    }
+  | {
+      type: 'EMBEDDING_INDEX_ALL';
+      forceReindex?: boolean;
+    }
+  | {
+      type: 'EMBEDDING_CLEAR';
+    }
+  | {
+      type: 'EMBEDDING_QUERY_NEIGHBORS';
+      tweetId: string;
+      topK?: number;
     };
+
+export interface InlineBadgeFolder {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface InlineBadgeTag {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface TweetBadgeInfo {
+  tweetId: string;
+  bookmarked: boolean;
+  isReviewed: boolean;
+  folders: InlineBadgeFolder[];
+  tags: InlineBadgeTag[];
+  sourceAccountLabels?: string[];
+}
+
+export interface GetTweetBadgesBatchResponse {
+  ok: boolean;
+  enabled: boolean;
+  accountId?: string;
+  badges: Record<string, TweetBadgeInfo>;
+  error?: string;
+}
 
 export interface QuickCheckBookmarkExistsResponse {
   ok: boolean;
@@ -391,6 +526,16 @@ export interface QuickCheckBookmarkExistsResponse {
 export interface QuickRemoveBookmarkResponse {
   ok: boolean;
   error?: string;
+}
+
+export interface QuickRecommendedItem {
+  id: string;
+  score: number;
+  tier: 1 | 2 | 3;
+  reason: string;
+  reasonLabel: string;
+  detail: string;
+  source: 'local' | 'ai';
 }
 
 export interface QuickOrganizeStatePayload {
@@ -406,6 +551,25 @@ export interface QuickOrganizeStatePayload {
   tagCounts?: Record<string, number>;
   folderSortMode?: OrgSortMode;
   tagSortMode?: TagSortMode;
+  recommendedFolderIds?: string[];
+  recommendedTagIds?: string[];
+  recommendedFolderReasons?: Record<string, string>;
+  recommendedTagReasons?: Record<string, string>;
+  recommendedFolders?: QuickRecommendedItem[];
+  recommendedTags?: QuickRecommendedItem[];
+  aiSuggestEnabled?: boolean;
+  aiTriggerMode?: AiSuggestTriggerMode;
+  aiApplied?: boolean;
+  tweetSummary?: {
+    authorName?: string;
+    authorHandle?: string;
+    authorAvatarUrl?: string;
+    text?: string;
+    thumbnailUrl?: string;
+    mediaTypes: Array<'photo' | 'video' | 'animated_gif'>;
+    hasQuotedPost?: boolean;
+    hasPlayableVideo?: boolean;
+  };
   error?: string;
 }
 

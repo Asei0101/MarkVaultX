@@ -62,6 +62,7 @@ interface BookmarkCardProps {
   onSelect: (tweetId: string) => void;
   onSelectMedia?: (tweetId: string, mediaIndex: number) => void;
   onToggleSelect: (tweetId: string) => void;
+  onToggleReviewed?: (item: MergedBookmarkItem) => void;
   onToggleVault: (item: MergedBookmarkItem) => void;
   onSendComiket?: (item: MergedBookmarkItem) => void;
   onDownloadTweet: (item: MergedBookmarkItem) => void;
@@ -382,6 +383,7 @@ export const BookmarkCard = memo(function BookmarkCard({
   onSelect,
   onSelectMedia,
   onToggleSelect,
+  onToggleReviewed,
   onToggleVault,
   onSendComiket,
   onDownloadTweet,
@@ -574,6 +576,30 @@ export const BookmarkCard = memo(function BookmarkCard({
   const renderHoverActions = () => {
     let restoreRendered = false;
     return cardHoverActions.map((actionId) => {
+      if (actionId === 'reviewed') {
+        if (!onToggleReviewed) return null;
+        const reviewedLabel = isReviewed ? '未整理に戻す' : '整理済みにする';
+        return (
+          <Tooltip key="reviewed" label={reviewedLabel} position="top">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleReviewed(item);
+              }}
+              aria-label={reviewedLabel}
+              className={`rounded-lg border p-1.5 transition ${
+                isReviewed
+                  ? 'border-[#10B981]/50 bg-[#10B981]/20 text-[#10B981] hover:bg-[#10B981]/30'
+                  : 'border-[#26262C] bg-[#0A0A0C]/90 text-[#8E8E98] hover:border-[#10B981]/60 hover:text-[#10B981]'
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            </button>
+          </Tooltip>
+        );
+      }
+
       if (actionId === 'download') {
         if (!hasAnyMedia) return null;
         return (
@@ -595,7 +621,9 @@ export const BookmarkCard = memo(function BookmarkCard({
 
       if (actionId === 'vault') {
         if (!hasAnyMedia) return null;
-        const vaultLabel = hasVaultMedia ? 'Vault削除' : 'Vault保存';
+        const vaultLabel = hasVaultMedia
+          ? 'Vault保存済み（クリックで削除確認）'
+          : 'Vault保存';
         return (
           <Tooltip key="vault" label={vaultLabel} position="top">
             <button

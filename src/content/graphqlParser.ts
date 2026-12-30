@@ -29,16 +29,39 @@ export function isBookmarksPagePath(pathname: string): boolean {
 
 export function isBookmarksGraphQLUrl(url: string): boolean {
   if (!url) return false;
+  if (/^ssr:\/\/bookmarks/i.test(url)) return true;
+  if (/(?:CreateBookmark|DeleteBookmark|BookmarkTweet)\b/i.test(url)) {
+    return false;
+  }
   return (
-    url.includes('/graphql/') &&
-    /(?:Bookmarks|BookmarkFolderTimeline|BookmarkSearchTimeline|BookmarkTimeline)/i.test(
-      url,
-    )
+    url.includes('/graphql') &&
+    /(?:Bookmark|HistoryBookmarks)/i.test(url)
+  );
+}
+
+export function hasBookmarksTimelinePayload(json: unknown): boolean {
+  if (!isRecord(json)) return false;
+  const data = isRecord(json.data) ? json.data : json;
+  if (!isRecord(data)) return false;
+  const viewer = isRecord(data.viewer)
+    ? data.viewer
+    : isRecord(data.viewer_v2)
+      ? data.viewer_v2
+      : undefined;
+  return Boolean(
+    isRecord(data.bookmark_timeline_v2) ||
+      isRecord(data.bookmark_timeline) ||
+      isRecord(data.bookmark_collection_timeline) ||
+      isRecord(data.bookmark_search_timeline) ||
+      isRecord(viewer?.bookmark_timeline_v2) ||
+      isRecord(viewer?.bookmark_timeline) ||
+      isRecord(viewer?.bookmark_collection_timeline),
   );
 }
 
 export function isPaginatedBookmarksUrl(url: string): boolean {
   if (!url) return false;
+  if (url.startsWith('ssr://')) return false;
   try {
     const parsed = new URL(url, 'https://x.com');
     const rawVars = parsed.searchParams.get('variables');
@@ -57,7 +80,11 @@ export function isPaginatedBookmarksUrl(url: string): boolean {
 
 export function isViewerGraphQLUrl(url: string): boolean {
   if (!url) return false;
-  return url.includes('/graphql/') && /\/Viewer\b/i.test(url);
+  if (/^ssr:\/\/viewer/i.test(url)) return true;
+  return (
+    url.includes('/graphql') &&
+    /(?:\/Viewer\b|earlyActiveUserRequestQuery)/i.test(url)
+  );
 }
 
 /**
@@ -92,7 +119,7 @@ function unwrapTweetResult(raw: unknown): AnyRecord | null {
   if (isRecord(raw.result)) {
     return unwrapTweetResult(raw.result);
   }
-  if (raw.rest_id || isRecord(raw.legacy)) {
+  if (raw.rest_id || isRecord(raw.legacy) || isRecord(raw.details)) {
     return raw;
   }
   return null;
@@ -142,51 +169,168 @@ function extractUserFields(rawUser: unknown): {
   };
 }
 
-function extractMediaItems(legacy: AnyRecord): TweetMediaItem[] {
-  const extEntities = isRecord(legacy.extended_entities)
+function getRawMediaList(tweet: AnyRecord, legacy?: AnyRecord): unknown[] {
+  if (Array.isArray(tweet.media_entities2) && tweet.media_entities2.length > 0) {
+    return tweet.media_entities2;
+  }
+  const extEntities = isRecord(legacy?.extended_entities)
     ? legacy.extended_entities
     : undefined;
-  const entities = isRecord(legacy.entities) ? legacy.entities : undefined;
+  if (Array.isArray(extEntities?.media) && extEntities.media.length > 0) {
+    return extEntities.media;
+  }
+  const entities = isRecord(legacy?.entities) ? legacy.entities : undefined;
+  if (Array.isArray(entities?.media) && entities.media.length > 0) {
+    return entities.media;
+  }
+  const details = isRecord(tweet.details) ? tweet.details : undefined;
+  const detailsEntities = isRecord(details?.entities)
+    ? details.entities
+    : undefined;
+  if (Array.isArray(detailsEntities?.media) && detailsEntities.media.length > 0) {
+    return detailsEntities.media;
+  }
+  return [];
+}
 
-  const rawMediaList = Array.isArray(extEntities?.media)
-    ? extEntities.media
-    : Array.isArray(entities?.media)
-      ? entities.media
-      : [];
+/**
+ * 動画URLがサムネイル画像ではなく実際の再生可能な動画（MP4等）か判定する。
+ */
+export function isPlayableVideoUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith('blob:')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if (/\.mp4$/i.test(path) || /\.m4v$/i.test(path) || /\.webm$/i.test(path)) {
+      return true;
+    }
+    if (
+      host.includes('video.twimg.com') &&
+      !/\.(?:jpe?g|png|webp|gif|m3u8)$/i.test(path)
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return /\.mp4(?:\?|$)/i.test(trimmed);
+  }
+}
+
+/**
+ * ツイートデータがDOMフォールバック等の不完全な状態（動画MP4欠落・仮ID等）か判定する。
+ */
+export function isTweetEntityIncomplete(tweet: TweetEntity): boolean {
+  if (!tweet) return true;
+  if (
+    !tweet.author.id ||
+    tweet.author.id.startsWith('handle:') ||
+    tweet.author.id.startsWith('tweet:')
+  ) {
+    return true;
+  }
+  if (!tweet.author.handle || tweet.author.handle === 'unknown') {
+    return true;
+  }
+  for (const m of tweet.media) {
+    if (
+      (m.type === 'video' || m.type === 'animated_gif') &&
+      !isPlayableVideoUrl(m.url)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveVideoVariantRank(variant: AnyRecord, url: string): number {
+  const bitrate = asNumber(variant.bitrate);
+  if (bitrate !== undefined && bitrate >= 0) {
+    return bitrate + 1_000_000;
+  }
+  const dimMatch = url.match(/\/(\d{2,4})x(\d{2,4})\//);
+  if (dimMatch) {
+    const w = Number(dimMatch[1]);
+    const h = Number(dimMatch[2]);
+    if (Number.isFinite(w) && Number.isFinite(h)) {
+      return w * h;
+    }
+  }
+  return 1;
+}
+
+function extractMediaItems(
+  tweet: AnyRecord,
+  legacy?: AnyRecord,
+): TweetMediaItem[] {
+  const rawMediaList = getRawMediaList(tweet, legacy);
 
   const items: TweetMediaItem[] = [];
 
   rawMediaList.forEach((rawItem, idx) => {
     if (!isRecord(rawItem)) return;
-    const rawType = asString(rawItem.type);
-    const thumbnailUrl = asString(rawItem.media_url_https) ?? '';
-    if (!thumbnailUrl && !rawItem.video_info) return;
+    const mediaInfo = isRecord(rawItem.media_info)
+      ? rawItem.media_info
+      : undefined;
+    const rawType = (
+      asString(rawItem.type) ??
+      asString(mediaInfo?.__typename) ??
+      asString(rawItem.__typename) ??
+      ''
+    ).toLowerCase();
+    const thumbnailUrl =
+      asString(rawItem.media_url_https) ??
+      asString(rawItem.media_url) ??
+      asString(mediaInfo?.preview_image_url) ??
+      '';
+    const videoInfo = isRecord(rawItem.video_info)
+      ? rawItem.video_info
+      : isRecord(mediaInfo?.video_info)
+        ? mediaInfo.video_info
+        : undefined;
+    const variants = Array.isArray(videoInfo?.variants)
+      ? videoInfo.variants
+      : Array.isArray(mediaInfo?.variants)
+        ? mediaInfo.variants
+        : Array.isArray(rawItem.variants)
+          ? rawItem.variants
+          : [];
+
+    if (!thumbnailUrl && !videoInfo && variants.length === 0) return;
 
     const originalInfo = isRecord(rawItem.original_info)
       ? rawItem.original_info
       : undefined;
-    const width = asNumber(originalInfo?.width);
-    const height = asNumber(originalInfo?.height);
+    const width =
+      asNumber(originalInfo?.width) ?? asNumber(mediaInfo?.original_img_width);
+    const height =
+      asNumber(originalInfo?.height) ?? asNumber(mediaInfo?.original_img_height);
 
-    if (rawType === 'video' || rawType === 'animated_gif') {
-      const videoInfo = isRecord(rawItem.video_info)
-        ? rawItem.video_info
-        : undefined;
-      const variants = Array.isArray(videoInfo?.variants)
-        ? videoInfo.variants
-        : [];
+    const isGif = rawType === 'animated_gif' || rawType.includes('gif');
+    const isVideo =
+      rawType === 'video' ||
+      rawType.includes('video') ||
+      Boolean(videoInfo) ||
+      variants.length > 0;
 
+    if (isVideo || isGif) {
       let bestMp4Url = '';
-      let bestBitrate = -1;
+      let bestRank = -1;
 
       for (const variant of variants) {
         if (!isRecord(variant)) continue;
-        if (asString(variant.content_type) !== 'video/mp4') continue;
+        const contentType = (asString(variant.content_type) ?? '').toLowerCase();
         const url = asString(variant.url);
         if (!url) continue;
-        const bitrate = asNumber(variant.bitrate) ?? 0;
-        if (bitrate > bestBitrate) {
-          bestBitrate = bitrate;
+        const isMp4 =
+          contentType === 'video/mp4' ||
+          (!contentType && /\.mp4(?:\?|$)/i.test(url));
+        if (!isMp4) continue;
+        const rank = resolveVideoVariantRank(variant, url);
+        if (rank > bestRank) {
+          bestRank = rank;
           bestMp4Url = url;
         }
       }
@@ -195,12 +339,14 @@ function extractMediaItems(legacy: AnyRecord): TweetMediaItem[] {
 
       items.push({
         index: idx,
-        type: rawType,
+        type: isGif ? 'animated_gif' : 'video',
         url: bestMp4Url || thumbnailUrl,
         thumbnailUrl: thumbnailUrl || bestMp4Url,
         width,
         height,
-        durationMs: asNumber(videoInfo?.duration_millis),
+        durationMs:
+          asNumber(videoInfo?.duration_millis) ??
+          asNumber(mediaInfo?.duration_millis),
       });
       return;
     }
@@ -223,19 +369,58 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function collectMediaTcoUrls(legacy: AnyRecord): Set<string> {
+function collectMediaTcoUrls(
+  tweet: AnyRecord,
+  legacy: AnyRecord | undefined,
+  baseFullText: string,
+): Set<string> {
   const urls = new Set<string>();
-  const extEntities = isRecord(legacy.extended_entities)
+  const extEntities = isRecord(legacy?.extended_entities)
     ? legacy.extended_entities
     : undefined;
-  const entities = isRecord(legacy.entities) ? legacy.entities : undefined;
+  const entities = isRecord(legacy?.entities) ? legacy.entities : undefined;
+  const details = isRecord(tweet.details) ? tweet.details : undefined;
+  const detailsEntities = isRecord(details?.entities)
+    ? details.entities
+    : undefined;
 
-  for (const mediaList of [extEntities?.media, entities?.media]) {
+  for (const mediaList of [
+    tweet.media_entities2,
+    extEntities?.media,
+    entities?.media,
+    detailsEntities?.media,
+  ]) {
     if (!Array.isArray(mediaList)) continue;
     for (const rawItem of mediaList) {
       if (!isRecord(rawItem)) continue;
       const shortUrl = asString(rawItem.url);
-      if (shortUrl) urls.add(shortUrl);
+      if (shortUrl) {
+        urls.add(shortUrl);
+        continue;
+      }
+      if (
+        baseFullText &&
+        Array.isArray(rawItem.indices) &&
+        rawItem.indices.length >= 2
+      ) {
+        const start = asNumber(rawItem.indices[0]);
+        const end = asNumber(rawItem.indices[1]);
+        if (
+          start !== undefined &&
+          end !== undefined &&
+          start >= 0 &&
+          end > start &&
+          end <= baseFullText.length
+        ) {
+          const slice = baseFullText.slice(start, end).trim();
+          if (
+            (slice.startsWith('https://') || slice.startsWith('http://')) &&
+            slice.includes('t.co/')
+          ) {
+            urls.add(slice);
+          }
+        }
+      }
     }
   }
   return urls;
@@ -243,11 +428,15 @@ function collectMediaTcoUrls(legacy: AnyRecord): Set<string> {
 
 function collectUrlMapping(
   tweet: AnyRecord,
-  legacy: AnyRecord,
+  legacy: AnyRecord | undefined,
   mediaTcoUrls: Set<string>,
 ): Map<string, string> {
   const urlMap = new Map<string, string>();
-  const entities = isRecord(legacy.entities) ? legacy.entities : undefined;
+  const entities = isRecord(legacy?.entities) ? legacy.entities : undefined;
+  const details = isRecord(tweet.details) ? tweet.details : undefined;
+  const detailsEntities = isRecord(details?.entities)
+    ? details.entities
+    : undefined;
   const noteTweet = isRecord(tweet.note_tweet) ? tweet.note_tweet : undefined;
   const noteResults = isRecord(noteTweet?.note_tweet_results)
     ? noteTweet.note_tweet_results
@@ -259,7 +448,11 @@ function collectUrlMapping(
     ? noteResult.entity_set
     : undefined;
 
-  for (const rawUrlList of [entities?.urls, noteEntitySet?.urls]) {
+  for (const rawUrlList of [
+    entities?.urls,
+    detailsEntities?.urls,
+    noteEntitySet?.urls,
+  ]) {
     if (!Array.isArray(rawUrlList)) continue;
     for (const rawUrl of rawUrlList) {
       if (!isRecord(rawUrl)) continue;
@@ -276,7 +469,7 @@ function collectUrlMapping(
 
 function extractTweetText(
   tweet: AnyRecord,
-  legacy: AnyRecord,
+  legacy: AnyRecord | undefined,
   quotedPostId?: string,
 ): string {
   const noteTweet = isRecord(tweet.note_tweet) ? tweet.note_tweet : undefined;
@@ -287,10 +480,17 @@ function extractTweetText(
     ? noteResults.result
     : undefined;
   const noteText = asString(noteResult?.text);
-  let text = noteText || asString(legacy.full_text) || asString(legacy.text) || '';
+  const details = isRecord(tweet.details) ? tweet.details : undefined;
+  const baseFullText =
+    asString(details?.full_text) ||
+    asString(details?.text) ||
+    asString(legacy?.full_text) ||
+    asString(legacy?.text) ||
+    '';
+  let text = noteText || baseFullText;
   if (!text) return '';
 
-  const mediaTcoUrls = collectMediaTcoUrls(legacy);
+  const mediaTcoUrls = collectMediaTcoUrls(tweet, legacy, baseFullText);
   for (const mediaUrl of mediaTcoUrls) {
     text = text.replace(new RegExp(`[ \\t]*${escapeRegExp(mediaUrl)}`, 'g'), '');
   }
@@ -322,16 +522,23 @@ function extractTweetText(
 }
 
 function extractQuotedPost(tweet: AnyRecord): QuotedPost | undefined {
-  const quotedContainer = isRecord(tweet.quoted_status_result)
-    ? tweet.quoted_status_result
-    : undefined;
+  const quotedContainer = isRecord(tweet.quoted_tweet_results)
+    ? tweet.quoted_tweet_results
+    : isRecord(tweet.quoted_status_result)
+      ? tweet.quoted_status_result
+      : undefined;
   if (!quotedContainer) return undefined;
 
-  const quotedTweet = unwrapTweetResult(quotedContainer.result);
+  const quotedTweet = unwrapTweetResult(
+    quotedContainer.result ?? quotedContainer,
+  );
   if (!quotedTweet) return undefined;
 
   const quotedLegacy = isRecord(quotedTweet.legacy)
     ? quotedTweet.legacy
+    : undefined;
+  const quotedDetails = isRecord(quotedTweet.details)
+    ? quotedTweet.details
     : undefined;
   const quotedCore = isRecord(quotedTweet.core) ? quotedTweet.core : undefined;
   const quotedUser = extractUserFields(
@@ -339,13 +546,16 @@ function extractQuotedPost(tweet: AnyRecord): QuotedPost | undefined {
   );
 
   const id =
-    asString(quotedTweet.rest_id) ?? asString(quotedLegacy?.id_str) ?? '';
-  if (!id || !quotedLegacy) return undefined;
+    asString(quotedTweet.rest_id) ??
+    asString(quotedLegacy?.id_str) ??
+    asString(quotedDetails?.id_str) ??
+    '';
+  if (!id || (!quotedLegacy && !quotedDetails)) return undefined;
 
   const authorHandle = quotedUser?.handle ?? '';
   const authorName = quotedUser?.name ?? authorHandle;
   const text = extractTweetText(quotedTweet, quotedLegacy);
-  const media = extractMediaItems(quotedLegacy);
+  const media = extractMediaItems(quotedTweet, quotedLegacy);
   const url = authorHandle
     ? `https://x.com/${authorHandle}/status/${id}`
     : `https://x.com/i/web/status/${id}`;
@@ -360,6 +570,31 @@ function extractQuotedPost(tweet: AnyRecord): QuotedPost | undefined {
   };
 }
 
+function parseTweetCreatedAt(
+  tweet: AnyRecord,
+  legacy: AnyRecord | undefined,
+  id: string,
+  fetchedAt: number,
+): number {
+  const details = isRecord(tweet.details) ? tweet.details : undefined;
+  const rawMs = details?.created_at_ms;
+  if (typeof rawMs === 'number' && Number.isFinite(rawMs) && rawMs > 0) {
+    return rawMs;
+  }
+  if (typeof rawMs === 'string' && /^\d{10,16}$/.test(rawMs.trim())) {
+    const num = Number(rawMs.trim());
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  const createdAtRaw = asString(legacy?.created_at) ?? asString(details?.created_at);
+  if (createdAtRaw) {
+    const parsedCreatedAt = Date.parse(createdAtRaw);
+    if (Number.isFinite(parsedCreatedAt)) {
+      return parsedCreatedAt;
+    }
+  }
+  return estimateTimestampFromSortIndex(id, fetchedAt) ?? fetchedAt;
+}
+
 function parseSingleTweetResult(
   rawResult: unknown,
   fetchedAt: number,
@@ -368,32 +603,45 @@ function parseSingleTweetResult(
   if (!tweet) return null;
 
   const legacy = isRecord(tweet.legacy) ? tweet.legacy : undefined;
-  if (!legacy) return null;
+  const details = isRecord(tweet.details) ? tweet.details : undefined;
+  if (
+    !legacy &&
+    !details &&
+    !isRecord(tweet.note_tweet) &&
+    !Array.isArray(tweet.media_entities2)
+  ) {
+    return null;
+  }
 
-  const id = asString(tweet.rest_id) ?? asString(legacy.id_str);
+  const id =
+    asString(tweet.rest_id) ??
+    asString(legacy?.id_str) ??
+    asString(details?.id_str);
   if (!id) return null;
 
   const core = isRecord(tweet.core) ? tweet.core : undefined;
-  const author = extractUserFields(core?.user_results ?? core?.user_result);
+  const author = extractUserFields(
+    core?.user_results ??
+      core?.user_result ??
+      tweet.user_results ??
+      tweet.author_results,
+  );
   if (!author) return null;
 
-  const media = extractMediaItems(legacy);
+  const media = extractMediaItems(tweet, legacy);
   const quotedPost = extractQuotedPost(tweet);
   const text = extractTweetText(tweet, legacy, quotedPost?.id);
+  const createdAt = parseTweetCreatedAt(tweet, legacy, id, fetchedAt);
 
-  const createdAtRaw = asString(legacy.created_at);
-  const parsedCreatedAt = createdAtRaw ? Date.parse(createdAtRaw) : NaN;
-  const createdAt = Number.isFinite(parsedCreatedAt)
-    ? parsedCreatedAt
-    : fetchedAt;
-
-  const selfThread = isRecord(legacy.self_thread)
+  const selfThread = isRecord(legacy?.self_thread)
     ? legacy.self_thread
     : undefined;
-  const inReplyToUserId = asString(legacy.in_reply_to_user_id_str);
+  const inReplyToUserId = asString(legacy?.in_reply_to_user_id_str);
+  const replyToUser = extractUserFields(tweet.reply_to_user_results);
   const hasThread =
     Boolean(selfThread?.id_str) ||
-    (Boolean(inReplyToUserId) && inReplyToUserId === author.id);
+    (Boolean(inReplyToUserId) && inReplyToUserId === author.id) ||
+    (Boolean(replyToUser?.id) && replyToUser?.id === author.id);
 
   const url = author.handle
     ? `https://x.com/${author.handle}/status/${id}`
@@ -413,10 +661,21 @@ function parseSingleTweetResult(
   };
 }
 
+function getInstructionType(value: AnyRecord): string | undefined {
+  return asString(value.type) ?? asString(value.__typename);
+}
+
 function isBookmarkInstruction(value: unknown): value is AnyRecord {
   if (!isRecord(value)) return false;
-  const type = asString(value.type);
-  return type === 'TimelineAddEntries' || type === 'TimelineAddToModule';
+  const type = getInstructionType(value);
+  if (type === 'TimelineAddEntries' || type === 'TimelineAddToModule') {
+    return true;
+  }
+  return (
+    Array.isArray(value.entries) ||
+    Array.isArray(value.moduleItems) ||
+    Array.isArray(value.module_items)
+  );
 }
 
 function collectInstructionsRecursiveFallback(
@@ -462,6 +721,12 @@ function collectInstructions(json: unknown): AnyRecord[] {
   const data = isRecord(json.data) ? json.data : json;
   if (!isRecord(data)) return [];
 
+  const viewer = isRecord(data.viewer)
+    ? data.viewer
+    : isRecord(data.viewer_v2)
+      ? data.viewer_v2
+      : undefined;
+
   const candidateTimelines: unknown[] = [
     isRecord(data.bookmark_timeline_v2)
       ? data.bookmark_timeline_v2.timeline
@@ -474,6 +739,15 @@ function collectInstructions(json: unknown): AnyRecord[] {
       : undefined,
     isRecord(data.bookmark_search_timeline)
       ? data.bookmark_search_timeline.timeline
+      : undefined,
+    isRecord(viewer?.bookmark_timeline_v2)
+      ? viewer.bookmark_timeline_v2.timeline
+      : undefined,
+    isRecord(viewer?.bookmark_timeline)
+      ? viewer.bookmark_timeline.timeline
+      : undefined,
+    isRecord(viewer?.bookmark_collection_timeline)
+      ? viewer.bookmark_collection_timeline.timeline
       : undefined,
     isRecord(data.search_by_raw_query) &&
     isRecord(data.search_by_raw_query.search_timeline)
@@ -494,6 +768,22 @@ function collectInstructions(json: unknown): AnyRecord[] {
     : collectInstructionsRecursiveFallback(data, 8);
 }
 
+function extractTweetFromItemContainer(
+  container: AnyRecord,
+  fetchedAt: number,
+): TweetEntity | null {
+  const candidate =
+    container.tweet_results ??
+    container.tweet_result ??
+    container.post_results ??
+    container.post_result ??
+    container.tweetResults ??
+    container.tweetResult ??
+    container.tweet;
+  if (!candidate) return null;
+  return parseSingleTweetResult(candidate, fetchedAt);
+}
+
 function extractTweetFromEntryContent(
   content: unknown,
   fetchedAt: number,
@@ -501,25 +791,38 @@ function extractTweetFromEntryContent(
 ): void {
   if (!isRecord(content)) return;
 
-  // TimelineTimelineItem
-  if (isRecord(content.itemContent)) {
-    const itemContent = content.itemContent;
-    if (isRecord(itemContent.tweet_results)) {
-      const tweet = parseSingleTweetResult(
-        itemContent.tweet_results.result,
-        fetchedAt,
-      );
-      if (tweet) out.push(tweet);
-    }
+  // TimelineTimelineItem (旧版 camelCase / 新版 snake_case / 直接ネスト対応)
+  const itemContent = isRecord(content.itemContent)
+    ? content.itemContent
+    : isRecord(content.item_content)
+      ? content.item_content
+      : isRecord(content.content)
+        ? content.content
+        : undefined;
+  if (itemContent) {
+    const tweet = extractTweetFromItemContainer(itemContent, fetchedAt);
+    if (tweet) out.push(tweet);
+  } else {
+    const directTweet = extractTweetFromItemContainer(content, fetchedAt);
+    if (directTweet) out.push(directTweet);
   }
 
   // TimelineTimelineModule (会話スレッド等)
-  if (Array.isArray(content.items)) {
-    for (const moduleItem of content.items) {
+  const moduleItems = Array.isArray(content.items)
+    ? content.items
+    : Array.isArray(content.moduleItems)
+      ? content.moduleItems
+      : Array.isArray(content.module_items)
+        ? content.module_items
+        : undefined;
+  if (moduleItems) {
+    for (const moduleItem of moduleItems) {
       if (!isRecord(moduleItem)) continue;
-      if (isRecord(moduleItem.item)) {
-        extractTweetFromEntryContent(moduleItem.item, fetchedAt, out);
-      }
+      extractTweetFromEntryContent(
+        isRecord(moduleItem.item) ? moduleItem.item : moduleItem,
+        fetchedAt,
+        out,
+      );
     }
   }
 }
@@ -566,13 +869,69 @@ function normalizeSortIndex(value: unknown): string | undefined {
 /**
  * X の Bookmarks GraphQL JSON レスポンスを正規化して ParsedBookmarkEntry[] を返す。
  */
+const SKIP_RECURSIVE_TWEET_KEYS = new Set([
+  'quoted_status_result',
+  'quoted_tweet_results',
+  'quoted_status',
+  'retweeted_status_result',
+  'retweeted_status_results',
+  'reply_to_results',
+]);
+
+function collectTweetsRecursiveFallback(
+  root: unknown,
+  fetchedAt: number,
+  pushUnique: (tweet: TweetEntity, sortIndex?: string) => void,
+): void {
+  const visited = new WeakSet<object>();
+  const walk = (node: unknown, depth: number, inheritedSort?: string): void => {
+    if (depth > 16 || node === null || typeof node !== 'object') return;
+    if (visited.has(node)) return;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        walk(item, depth + 1, inheritedSort);
+      }
+      return;
+    }
+
+    const rec = node as AnyRecord;
+    const sortIndex =
+      normalizeSortIndex(rec.sortIndex) ??
+      normalizeSortIndex(rec.sort_index) ??
+      inheritedSort;
+
+    const typename = asString(rec.__typename);
+    if (typename === 'Tweet' || typename === 'TweetWithVisibilityResults') {
+      const tweet = parseSingleTweetResult(rec, fetchedAt);
+      if (tweet) {
+        pushUnique(tweet, sortIndex);
+        return;
+      }
+    }
+
+    const directTweet = extractTweetFromItemContainer(rec, fetchedAt);
+    if (directTweet) {
+      pushUnique(directTweet, sortIndex);
+      return;
+    }
+
+    for (const [key, child] of Object.entries(rec)) {
+      if (SKIP_RECURSIVE_TWEET_KEYS.has(key)) continue;
+      if (child && typeof child === 'object') {
+        walk(child, depth + 1, sortIndex);
+      }
+    }
+  };
+
+  walk(root, 0, undefined);
+}
+
 export function parseBookmarksEntries(
   json: unknown,
   fetchedAt = Date.now(),
 ): ParsedBookmarkEntry[] {
-  const instructions = collectInstructions(json);
-  if (instructions.length === 0) return [];
-
   const results: ParsedBookmarkEntry[] = [];
   const seenIds = new Set<string>();
 
@@ -582,37 +941,101 @@ export function parseBookmarksEntries(
     results.push(sortIndex ? { tweet, sortIndex } : { tweet });
   };
 
+  const instructions = collectInstructions(json);
   for (const instruction of instructions) {
-    const type = asString(instruction.type);
-    if (type === 'TimelineAddEntries' && Array.isArray(instruction.entries)) {
-      for (const entry of instruction.entries) {
+    const type = getInstructionType(instruction);
+    const entries = Array.isArray(instruction.entries)
+      ? instruction.entries
+      : undefined;
+    const moduleItems = Array.isArray(instruction.moduleItems)
+      ? instruction.moduleItems
+      : Array.isArray(instruction.module_items)
+        ? instruction.module_items
+        : undefined;
+
+    if (entries && (!type || type === 'TimelineAddEntries')) {
+      for (const entry of entries) {
         if (!isRecord(entry)) continue;
         const sortIndex =
           normalizeSortIndex(entry.sortIndex) ??
+          normalizeSortIndex(entry.sort_index) ??
           (isRecord(entry.content)
-            ? normalizeSortIndex(entry.content.sortIndex)
+            ? normalizeSortIndex(entry.content.sortIndex) ??
+              normalizeSortIndex(entry.content.sort_index)
             : undefined);
         const extracted: TweetEntity[] = [];
-        extractTweetFromEntryContent(entry.content, fetchedAt, extracted);
+        extractTweetFromEntryContent(
+          entry.content ?? entry,
+          fetchedAt,
+          extracted,
+        );
         extracted.forEach((tweet) => pushUnique(tweet, sortIndex));
       }
-    } else if (
-      type === 'TimelineAddToModule' &&
-      Array.isArray(instruction.moduleItems)
-    ) {
-      for (const moduleItem of instruction.moduleItems) {
+    } else if (moduleItems && (!type || type === 'TimelineAddToModule')) {
+      for (const moduleItem of moduleItems) {
         if (!isRecord(moduleItem)) continue;
-        const sortIndex = normalizeSortIndex(moduleItem.sortIndex);
+        const sortIndex =
+          normalizeSortIndex(moduleItem.sortIndex) ??
+          normalizeSortIndex(moduleItem.sort_index);
         const extracted: TweetEntity[] = [];
-        if (isRecord(moduleItem.item)) {
-          extractTweetFromEntryContent(moduleItem.item, fetchedAt, extracted);
-        }
+        extractTweetFromEntryContent(
+          isRecord(moduleItem.item) ? moduleItem.item : moduleItem,
+          fetchedAt,
+          extracted,
+        );
         extracted.forEach((tweet) => pushUnique(tweet, sortIndex));
       }
     }
   }
 
+  if (results.length === 0) {
+    collectTweetsRecursiveFallback(json, fetchedAt, pushUnique);
+  }
+
   return results;
+}
+
+/**
+ * 単体の Tweet GraphQL オブジェクト（または TweetResultByRestId / TweetDetail レスポンス）から
+ * 指定 tweetId（省略時は最初に見つかった Tweet）の TweetEntity を抽出する。
+ */
+export function parseTweetFromRawGraphQL(
+  raw: unknown,
+  targetTweetId?: string,
+  fetchedAt = Date.now(),
+): TweetEntity | null {
+  const direct = parseSingleTweetResult(raw, fetchedAt);
+  if (direct && (!targetTweetId || direct.id === targetTweetId)) {
+    return direct;
+  }
+
+  if (isRecord(raw)) {
+    const data = isRecord(raw.data) ? raw.data : raw;
+    const tweetResultContainer =
+      data.tweetResult ??
+      data.tweet_result ??
+      data.tweet_results ??
+      data.post_results;
+    if (tweetResultContainer) {
+      const fromContainer = parseSingleTweetResult(
+        tweetResultContainer,
+        fetchedAt,
+      );
+      if (
+        fromContainer &&
+        (!targetTweetId || fromContainer.id === targetTweetId)
+      ) {
+        return fromContainer;
+      }
+    }
+  }
+
+  const entries = parseBookmarksEntries(raw, fetchedAt);
+  if (targetTweetId) {
+    const exact = entries.find((e) => e.tweet.id === targetTweetId);
+    if (exact) return exact.tweet;
+  }
+  return entries[0]?.tweet ?? null;
 }
 
 /**
